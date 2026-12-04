@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.pyc
+.venv/
+venv/
+.env
+cookies.txt
+*star-cookies.txt
+*.cookies
+nohup.out
+profile/
+.DS_Store

@@ -1,0 +1,57 @@
+{
+  "screen_side": "front",
+  "rows": [
+    {
+      "label": "A",
+      "seats": [
+        { "id": "A1", "col": 1, "status": "available" },
+        { "id": "A2", "col": 2, "status": "available" },
+        { "id": "A3", "col": 3, "status": "taken" },
+        { "id": "A4", "col": 4, "status": "available" },
+        { "id": "A5", "col": 5, "status": "available" },
+        { "id": "A6", "col": 6, "status": "available" },
+        { "id": "A7", "col": 7, "status": "available" },
+        { "id": "A8", "col": 8, "status": "available" }
+      ]
+    },
+    {
+      "label": "B",
+      "seats": [
+        { "id": "B1", "col": 1, "status": "available" },
+        { "id": "B2", "col": 2, "status": "available" },
+        { "id": "B3", "col": 3, "status": "available" },
+        { "id": "B4", "col": 4, "status": "available" },
+        { "id": "B5", "col": 5, "status": "taken" },
+        { "id": "B6", "col": 6, "status": "available" },
+        { "id": "B7", "col": 7, "status": "available" },
+        { "id": "B8", "col": 8, "status": "available" }
+      ]
+    },
+    {
+      "label": "C",
+      "seats": [
+        { "id": "C1", "col": 1, "status": "available" },
+        { "id": "C2", "col": 2, "status": "available" },
+        { "id": "C3", "col": 3, "status": "available" },
+        { "id": "C4", "col": 4, "status": "available" },
+        { "id": "C5", "col": 5, "status": "available" },
+        { "id": "C6", "col": 6, "status": "available" },
+        { "id": "C7", "col": 7, "status": "available" },
+        { "id": "C8", "col": 8, "status": "available" }
+      ]
+    },
+    {
+      "label": "D",
+      "seats": [
+        { "id": "D1", "col": 1, "status": "available" },
+        { "id": "D2", "col": 2, "status": "taken" },
+        { "id": "D3", "col": 3, "status": "taken" },
+        { "id": "D4", "col": 4, "status": "available" },
+        { "id": "D5", "col": 5, "status": "available" },
+        { "id": "D6", "col": 6, "status": "available" },
+        { "id": "D7", "col": 7, "status": "available" },
+        { "id": "D8", "col": 8, "status": "available" }
+      ]
+    }
+  ]
+}

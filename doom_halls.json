@@ -1,0 +1,239 @@
+{
+  "updated": "2026-12-04T12:59:55+00:00",
+  "venues": [
+    {
+      "id": "429925b0-b1a5-42bd-b109-4d189c608797",
+      "name": "Bali Arcade, Chattogram",
+      "city": "Chittagong",
+      "short_code": "BLI",
+      "halls": [
+        {
+          "id": "b703aad0-e692-5ca0-a390-7ad443181c8f",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 85
+        },
+        {
+          "id": "fa1c482d-f539-5b71-aa8c-544a1b0e2159",
+          "name": "Hall 2",
+          "tier": "Premium",
+          "capacity": 196
+        },
+        {
+          "id": "e1b66b23-df1a-551c-a430-1c21e922351f",
+          "name": "Hall 3",
+          "tier": "Premium",
+          "capacity": 125
+        }
+      ]
+    },
+    {
+      "id": "c4671ef9-2d06-4d4a-b0aa-d7754aad7e4c",
+      "name": "Bangladesh Military Museum, Bijoy Shoroni",
+      "city": "Dhaka",
+      "short_code": "BMM",
+      "halls": [
+        {
+          "id": "55de79d1-018f-5c8e-b819-38bb9efac677",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 183
+        }
+      ]
+    },
+    {
+      "id": "8be12859-1385-45b6-89da-46ab8154ea3d",
+      "name": "Bashundhara City Shopping Mall, Panthapath",
+      "city": "Dhaka",
+      "short_code": "BSC",
+      "halls": [
+        {
+          "id": "18c0df96-2aef-586a-ba2d-5e4a5db9a847",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 248
+        },
+        {
+          "id": "0ed346d1-9031-5032-9193-d77104a89810",
+          "name": "Hall 2",
+          "tier": "Premium",
+          "capacity": 248
+        },
+        {
+          "id": "c2c09dd8-5d88-51db-bbf3-c8128ee95226",
+          "name": "Hall 3",
+          "tier": "Premium",
+          "capacity": 248
+        },
+        {
+          "id": "88fb6e8f-0c4b-5e3b-80d3-ea6f6a72ed82",
+          "name": "Hall 5 (VIP)",
+          "tier": "VIP",
+          "capacity": 113
+        },
+        {
+          "id": "51b86980-36e2-5c28-8210-6572495d752a",
+          "name": "Hall 6 (Atmos)",
+          "tier": "Atmos",
+          "capacity": 231
+        }
+      ]
+    },
+    {
+      "id": "1ab63a71-af64-444f-85aa-d682bfd2609c",
+      "name": "Centrepoint, Uttara",
+      "city": "Dhaka",
+      "short_code": "CPU",
+      "halls": [
+        {
+          "id": "69ed9926-64d3-576c-b047-5bfc22b87803",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 332
+        },
+        {
+          "id": "6c8b89e6-6ebf-5186-9148-f6ae0b02f3c7",
+          "name": "Hall 2 (Royal)",
+          "tier": "Royal",
+          "capacity": 48
+        },
+        {
+          "id": "c5ef2fa2-e3f3-52ee-8e65-fe15cd81d346",
+          "name": "Hall 3 (VIP)",
+          "tier": "VIP",
+          "capacity": 83
+        },
+        {
+          "id": "c8665374-1ea3-5b9b-9592-60e507da1eb3",
+          "name": "Hall 4",
+          "tier": "Premium",
+          "capacity": 175
+        }
+      ]
+    },
+    {
+      "id": "ec41bb92-83ea-4eeb-939f-67b1c6ab51bd",
+      "name": "Finlay Square, Chattogram",
+      "city": "Chittagong",
+      "short_code": "FLS",
+      "halls": [
+        {
+          "id": "4b6c9d44-5faa-5c17-927d-30e385f04bba",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 72
+        },
+        {
+          "id": "96cedd40-e158-55e3-91df-828f782d92be",
+          "name": "Hall 2",
+          "tier": "Royal",
+          "capacity": 18
+        }
+      ]
+    },
+    {
+      "id": "b6bfb03a-e6ca-402c-a115-02ecef7ed060",
+      "name": "SKS Tower, Mohakhali",
+      "city": "Dhaka",
+      "short_code": "SKS",
+      "halls": [
+        {
+          "id": "f8cf9dc5-07f5-5f63-9646-3de442eabc0e",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 264
+        },
+        {
+          "id": "823f8313-023a-5133-ade7-6d2809db5d60",
+          "name": "Hall 2",
+          "tier": "Atmos",
+          "capacity": 264
+        },
+        {
+          "id": "314e9540-f26a-5344-940e-aab0315d2fde",
+          "name": "Hall 3",
+          "tier": "VIP",
+          "capacity": 38
+        }
+      ]
+    },
+    {
+      "id": "9dfeb55a-5db5-48a1-b54b-312b94be94b6",
+      "name": "Shimanto Shambhar, Dhanmondi 2",
+      "city": "Dhaka",
+      "short_code": "SS",
+      "halls": [
+        {
+          "id": "1290d9a5-d130-54e3-8854-04f28418cdfc",
+          "name": "Hall 1",
+          "tier": "Regular",
+          "capacity": 263
+        },
+        {
+          "id": "25f0c5d6-4211-5b22-84b9-59f2d6d3674d",
+          "name": "Hall 2",
+          "tier": "Premium",
+          "capacity": 253
+        },
+        {
+          "id": "b10e7bf3-6ba7-5c71-af33-c7c8da10cdf9",
+          "name": "Hall 3",
+          "tier": "Regular",
+          "capacity": 221
+        }
+      ]
+    },
+    {
+      "id": "3b3e2a8a-49d2-42a7-b89d-b170ec54e149",
+      "name": "Shimanto Tower, Narayanganj",
+      "city": "Narayanganj",
+      "short_code": "NRG",
+      "halls": [
+        {
+          "id": "c9cd4c68-489a-59df-b546-03ad6288fd55",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 177
+        },
+        {
+          "id": "f5ff72b0-ea78-5800-a467-f471d4f69e54",
+          "name": "Hall 2",
+          "tier": "Premium",
+          "capacity": 177
+        },
+        {
+          "id": "65701545-fb9e-5515-a1cc-39efc0066d52",
+          "name": "Hall 3",
+          "tier": "Premium",
+          "capacity": 75
+        }
+      ]
+    },
+    {
+      "id": "07ce0273-2b9f-4563-a02c-bb160284cb3b",
+      "name": "Sony Square, Mirpur",
+      "city": "Dhaka",
+      "short_code": "SNY",
+      "halls": [
+        {
+          "id": "ef72cd5f-ae77-5c88-98a4-dfbe4eb4631b",
+          "name": "Hall 1",
+          "tier": "Premium",
+          "capacity": 408
+        },
+        {
+          "id": "c632983c-2180-55ad-b2fd-37ab5b184e1c",
+          "name": "Hall 2",
+          "tier": "Premium",
+          "capacity": 225
+        },
+        {
+          "id": "14c495ed-b001-5077-8a8d-b56602313d68",
+          "name": "Hall 3",
+          "tier": "Premium",
+          "capacity": 136
+        }
+      ]
+    }
+  ]
+}
