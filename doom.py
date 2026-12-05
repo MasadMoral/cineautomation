@@ -2240,7 +2240,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     print(f"target: {cfg.target}")
-    if cfg.watch and not args.dry_run:
+    if cfg.watch and not args.dry_run and not args.once:
         if bot is None:
             print(
                 "watch mode needs valid Telegram credentials; "
