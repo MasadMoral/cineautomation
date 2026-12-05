@@ -116,6 +116,39 @@ class TestHelpers(unittest.TestCase):
         with self.assertRaises(PaymentUnavailable):
             _rsc_result("<html>not an action</html>")
 
+    def test_rsc_result_survives_bengali_decoded_as_latin1(self):
+        # Star sends raw UTF-8 Bengali in ``text/x-component`` with no charset,
+        # so requests can hand back the bytes decoded as Latin-1.  The 0x85 byte
+        # in a Bengali codepoint becomes U+0085 (NEL), which splitlines() treats
+        # as a line break and used to cut the JSON object in half.
+        payload = {"ok": True, "order": {"hallNameBn": "অ্যাটমস হল ১"}}
+        raw = '0:{"a":"$@1"}\n1:' + json.dumps(payload, ensure_ascii=False) + "\n"
+        latin = raw.encode("utf-8").decode("latin-1")
+        self.assertIn("\x85", latin)
+        self.assertTrue(_rsc_result(latin)["ok"])
+        self.assertTrue(_rsc_result(raw)["ok"])
+
+    def test_action_decodes_utf8_content_not_the_latin1_text(self):
+        payload = {"ok": True, "checkoutUrl": "https://pay.example/x"}
+        raw = (
+            '0:{"a":"$@1"}\n1:'
+            + json.dumps({**payload, "order": {"hallNameBn": "অ্যাটমস"}},
+                         ensure_ascii=False)
+            + "\n"
+        ).encode("utf-8")
+
+        class Latin1Web:
+            def request(self, method, path, data=None, headers=None, **kw):
+                resp = FakeResponse(200, text="")
+                resp.content = raw
+                resp.text = raw.decode("latin-1")
+                return resp
+
+        booking = Booking(auth=FakeAuth(), http=FakeHttp(), web=Latin1Web())
+        data = booking._action("action-id", {"showId": "show-1"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["checkoutUrl"], "https://pay.example/x")
+
     def test_parse_dt_accepts_dotnet_fraction_and_z(self):
         parsed = _parse_dt("2026-12-04T12:01:27.4835671Z")
         self.assertIsNotNone(parsed)

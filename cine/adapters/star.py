@@ -304,7 +304,11 @@ def _rsc_result(text: str) -> dict:
     key is the action result.
     """
     result: dict | None = None
-    for line in text.splitlines():
+    # Split on "\n" only.  ``str.splitlines()`` also breaks on U+0085 and
+    # friends, and Bengali venue names decoded as Latin-1 contain U+0085 --
+    # which used to cut a perfectly good ``{"ok":true,...}`` line in half.
+    for line in (text or "").split("\n"):
+        line = line.rstrip("\r")
         _, sep, payload = line.partition(":")
         if not sep or not payload.strip():
             continue
@@ -468,7 +472,11 @@ class Booking:
             if stale:
                 raise CheckoutUnavailable(message)
             raise PaymentUnavailable(message)
-        return _rsc_result(resp.text)
+        # Next.js action responses are UTF-8 but arrive as
+        # ``text/x-component`` with no charset, so requests would decode them
+        # as Latin-1.  Decode explicitly to keep Bengali text intact.
+        body = resp.content.decode("utf-8", "replace") if resp.content else resp.text
+        return _rsc_result(body)
 
     # -- holds -----------------------------------------------------------
     def reserve(self, showtime: Showtime, seat_ids: list[str]) -> Reservation:
