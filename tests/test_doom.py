@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -366,13 +366,15 @@ class TestDiscovery(unittest.TestCase):
                     },
                 ]
             if path == "/inventory/api/shows":
+                later = (datetime.now() + timedelta(days=2)).date().isoformat()
+                sooner = (datetime.now() + timedelta(days=1)).date().isoformat()
                 return [
                     {
                         "id": "show-h1",
                         "movieId": "m1",
                         "venueId": "v1",
                         "hallId": "h1",
-                        "date": "2026-12-05",
+                        "date": later,
                         "time": "19:15",
                         "format": "2D",
                         "status": "selling",
@@ -385,8 +387,21 @@ class TestDiscovery(unittest.TestCase):
                         "movieId": "m1",
                         "venueId": "v1",
                         "hallId": "h2",
-                        "date": "2026-12-05",
+                        "date": later,
                         "time": "20:45",
+                        "format": "2D",
+                        "status": "selling",
+                        "availableSeats": 30,
+                        "priceRange": {"minPaisa": 55000, "maxPaisa": 65000},
+                        "pricing": [{"category": "premium", "price": 55000}],
+                    },
+                    {
+                        "id": "show-h3-sooner",
+                        "movieId": "m1",
+                        "venueId": "v2",
+                        "hallId": "h3",
+                        "date": sooner,
+                        "time": "12:00",
                         "format": "2D",
                         "status": "selling",
                         "availableSeats": 30,
@@ -415,7 +430,7 @@ class TestDiscovery(unittest.TestCase):
         finder.warm()
         self.assertEqual([item.id for item in finder.find()], ["show-h2"])
 
-    def test_primary_hall_wins_over_fallbacks(self):
+    def test_same_day_earlier_show_is_tried_first(self):
         finder = self._fallback_finder(
             doom.Config(
                 movie_slug="avengers-doomsday",
@@ -427,6 +442,24 @@ class TestDiscovery(unittest.TestCase):
         )
         finder.warm()
         self.assertEqual([item.id for item in finder.find()], ["show-h1", "show-h2"])
+
+    def test_earlier_show_at_lower_priority_venue_wins(self):
+        # Regression: the primary hall's next-day show used to beat a
+        # lower-priority venue's show that was still on sale *sooner*.
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h1",
+                hall_fallbacks=["1"],  # Bali Arcade (v2), hall h3
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual(
+            [item.id for item in finder.find()],
+            ["show-h3-sooner", "show-h1"],
+        )
 
     def test_info_only_fallbacks_are_scanned_but_not_bought(self):
         finder = self._fallback_finder(

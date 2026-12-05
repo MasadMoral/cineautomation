@@ -79,22 +79,26 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 - **Anonymous watching**: no cookies/token while polling; signs in only when a
   lockable block exists.
 - **2D only**, price cap (`DOOM_MAX_SEAT_PRICE`), no recliners by default.
-- **First day, first show**, with fallbacks if the hold fails.
+- **First day, first show**: the earliest showtime wins across every buy
+  hall; venue priority only breaks exact start-time ties.
 - **Lazy auth**: token dropped after a lost hold → back to anonymous polling.
 
 ## Hall fallbacks
 
-The watcher is not locked to a single hall. Priority order:
+The watcher is not locked to a single hall. Buy priority:
 
-1. The primary hall (`DOOM_HALL_ID`) — always tried first.
+1. The primary hall (`DOOM_HALL_ID`) — listed first, so it wins any exact
+   start-time tie.
 2. Fallback venues/halls from `DOOM_HALL_FALLBACKS` (comma-separated, in
-   priority order) — tried only when the primary hall has no lockable block.
-   Tokens are **venue numbers from `--halls`** (e.g. `3` = Bashundhara) or
-   explicit hall ids/names. Example: `DOOM_HALL_FALLBACKS=4,3,9`.
+   priority order). Tokens are **venue numbers from `--halls`**
+   (e.g. `3` = Bashundhara) or explicit hall ids/names.
+   Example: `DOOM_HALL_FALLBACKS=4,3,9`.
 
-Every hall of a fallback venue is scanned, in venue priority order. The first
-priority venue with a lockable block wins, and the rest stay idle. Halls listed
-in `DOOM_HALL_FALLBACK_INFO` are scanned for awareness but never auto-bought
+Every hall of a fallback venue is scanned. Shows are ordered by
+**earliest showtime first** across all buy halls, so a lower-priority venue's
+show tonight comes before a higher-priority venue's show tomorrow. Venue/hall
+priority only breaks exact start-time ties. Halls listed in
+`DOOM_HALL_FALLBACK_INFO` are scanned for awareness but never auto-bought
 (useful for other cities where you only want to *know*).
 
 ```bash

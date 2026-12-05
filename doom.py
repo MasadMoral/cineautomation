@@ -566,12 +566,17 @@ class ShowFinder:
             return []
 
         now = datetime.now()
-        shows: list[Showtime] = []
-        for hall_id in self._ordered_hall_ids():
-            # Hall priority: the primary hall (and its fallbacks) is scanned in
-            # the order configured, so priority 1 wins over priority 2/3/4.
-            shows.extend(self._shows_for_hall(raw, movie_ids, hall_id, now))
-        return shows
+        shows: list[tuple[Showtime, int]] = []
+        for rank, hall_id in enumerate(self._ordered_hall_ids()):
+            for show in self._shows_for_hall(raw, movie_ids, hall_id, now):
+                shows.append((show, rank))
+        # First day, first show: the earliest showtime wins across every
+        # buy-priority hall.  Venue/hall priority only breaks exact ties, so a
+        # lower-priority venue on Saturday beats a higher-priority venue on
+        # Sunday.  (Previously hall priority came first, which bought a next-day
+        # show at a fallback venue while an earlier show was still on sale.)
+        shows.sort(key=lambda item: (item[0].starts_at, item[1]))
+        return [show for show, _rank in shows]
 
 
 def select_shows(
