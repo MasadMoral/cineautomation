@@ -205,7 +205,12 @@ class TestDiscovery(unittest.TestCase):
                         "id": "m1",
                         "slug": "avengers-doomsday",
                         "title": {"en": "Avengers: Doomsday"},
-                    }
+                    },
+                    {
+                        "id": "m2",
+                        "slug": "resident-evil",
+                        "title": {"en": "Resident Evil"},
+                    },
                 ]
             if path == "/catalog/api/venues":
                 return [{"id": "v1", "name": {"en": "Centrepoint, Uttara"}}]
@@ -265,17 +270,17 @@ class TestDiscovery(unittest.TestCase):
 
     def test_catalog_supplies_display_names(self):
         cfg = doom.Config(
-            movie_slug="avengers-doomsday",
+            movie_slug="resident-evil",
             venue_id="v1",
             hall_id="h1",
             screen_format="2D",
         )
         finder = self._finder(cfg)
         finder.warm()
-        self.assertEqual(cfg.movie, "Avengers: Doomsday")
+        self.assertEqual(cfg.movie, "Resident Evil")
         self.assertEqual(cfg.venue, "Centrepoint, Uttara")
         self.assertEqual(cfg.hall, "Hall 1")
-        self.assertIn("Avengers: Doomsday", cfg.target)
+        self.assertIn("Resident Evil", cfg.target)
 
     def test_slug_discovers_only_the_first_2d_show(self):
         finder = self._finder(
@@ -640,7 +645,7 @@ class TestAnonymousWatch(unittest.TestCase):
         )
         hit = doom.Hit(item, SeatBlock(seats=[Seat(id="D05", row="D", col=5)], score=0.0), reservation)
         text = doom._watcher_status(doom.Config(), hit)
-        self.assertIn("DOOM WATCHER STATUS", text)
+        self.assertIn("MOVIE WATCHER STATUS", text)
         self.assertIn("holding", text)
         self.assertIn("order-1", text)
         self.assertIn("D05", text)

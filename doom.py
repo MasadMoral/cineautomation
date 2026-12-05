@@ -136,7 +136,7 @@ def _env_float(name: str, default: float) -> float:
 
 @dataclass
 class Config:
-    movie: str = "Avengers: Doomsday"
+    movie: str = ""
     movie_url: str = DEFAULT_MOVIE_URL
     movie_slug: str = DEFAULT_MOVIE_SLUG
     show_id: str = ""
@@ -951,7 +951,7 @@ def _watcher_status(
 ) -> str:
     """Status reply sent when the user texts the bot /status."""
     lines = [
-        "DOOM WATCHER STATUS",
+        "MOVIE WATCHER STATUS",
         f"movie: {cfg.movie or cfg.movie_slug}",
         f"target: {cfg.target}",
         f"format: {cfg.screen_format} · max ৳{cfg.max_seat_price:,.0f}/seat · "
@@ -1047,9 +1047,14 @@ def _finish(
         print("no payment link was returned; check the order on the site.")
         return 1
 
-    _tg_send(bot, _payment_text(hit, reservation, "DOOMSDAY — SEATS HELD"))
+    _tg_send(
+        bot,
+        _payment_text(
+            hit, reservation, f"{hit.show.movie or cfg.movie or 'MOVIE'} — SEATS HELD"
+        ),
+    )
     notify(
-        "Doomsday seats held",
+        f"{hit.show.movie or cfg.movie or 'Movie'} seats held",
         f"{_seat_ids(reservation.seats)} · {reservation.total or ''}\n{url}",
     )
 
@@ -1101,9 +1106,14 @@ def _watch_hold(
     assert booking is not None and reservation is not None
 
     _print_hold(hit, reservation, time.monotonic() - started)
-    _tg_send(bot, _payment_text(hit, reservation, "DOOMSDAY — SEATS HELD"))
+    _tg_send(
+        bot,
+        _payment_text(
+            hit, reservation, f"{hit.show.movie or cfg.movie or 'MOVIE'} — SEATS HELD"
+        ),
+    )
     notify(
-        "Doomsday seats held",
+        f"{hit.show.movie or cfg.movie or 'Movie'} seats held",
         f"{_seat_ids(reservation.seats)} · {reservation.total or ''}\n"
         f"{reservation.payment_url or ''}",
     )
@@ -1249,7 +1259,7 @@ def _start_text(cfg: Config) -> str:
     )
     recliner = "recliners allowed" if cfg.allow_recliner else "no recliners"
     return (
-        "Doomsday watcher started.\n"
+        f"{cfg.movie or cfg.movie_slug or 'Movie'} watcher started.\n"
         f"Movie: {cfg.movie or cfg.movie_slug or 'movie'} ({cfg.movie_slug or 'title match'})\n"
         f"Target: {cfg.target}\n"
         f"Format: {cfg.screen_format} · {price} · {recliner}\n"
@@ -1423,7 +1433,7 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
     if args.pin_show:
         cfg.pin_show = True
     if args.movie is not None:
-        cfg.movie = args.movie.strip() or "Avengers: Doomsday"
+        cfg.movie = args.movie.strip()
     if args.movie_url is not None:
         cfg.movie_url = args.movie_url.strip()
         cfg.movie_slug = movie_slug_from_url(cfg.movie_url) or cfg.movie_slug
@@ -1511,7 +1521,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="doom.py",
         description=(
-            "Doomsday-only fast buyer: reads movie/venue/hall from .env, "
+            "Fast ticket buyer: reads the movie URL, venue, and hall from .env, "
             "holds the best seats, and prints the SSLCommerz link."
         ),
     )
@@ -1542,7 +1552,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="trust DOOM_SHOW_ID/DOOM_SHOW_URL instead of discovery",
     )
-    parser.add_argument("--movie", help="movie title fallback (default: Avengers: Doomsday)")
+    parser.add_argument(
+        "--movie",
+        help="optional title fallback (normally derived from DOOM_MOVIE_URL)",
+    )
     parser.add_argument(
         "--movie-url",
         help="stable movie page, e.g. https://starcineplex.com/movies/avengers-doomsday",
@@ -1641,7 +1654,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--setup",
         action="store_true",
-        help="interactively write the Doomsday/Telegram settings to .env",
+        help="interactively write the watcher/Telegram settings to .env",
     )
     parser.add_argument(
         "--tg-test",
@@ -1861,7 +1874,7 @@ def run_setup() -> int:
     path = REPO / ".env"
     current = read_env(path)
 
-    print("Doomsday setup")
+    print("Movie ticket watcher setup")
     print("Secrets are written to .env with mode 600 and are never echoed.")
     print(
         "Telegram: create a bot with @BotFather, send it /start, then get your "
@@ -2072,7 +2085,7 @@ def run_setup() -> int:
     if screen_format != "2D":
         print(
             f"warning: DOOM_FORMAT={screen_format}; the watcher will look for "
-            "that format. Set 2D for the normal Doomsday ticket."
+            "that format. Set 2D for the normal ticket."
         )
     if not movie_slug:
         print("warning: no movie slug; the watcher will fall back to the title.")
@@ -2091,7 +2104,7 @@ def run_setup() -> int:
             bot = TelegramBot(token, chat)
             me = bot.me()
             bot.send(
-                "Doomsday watcher setup is working. "
+                "Ticket watcher setup is working. "
                 "This chat will receive seat holds and payment links."
             )
             print(f"telegram: connected as @{me.get('username', '?')}; test sent.")
@@ -2208,7 +2221,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             me = bot.me()
-            bot.send("Doomsday watcher test: Telegram is configured.")
+            bot.send("Ticket watcher test: Telegram is configured.")
             print(f"telegram: connected as @{me.get('username', '?')}; test sent.")
             return 0
         except TelegramError as exc:

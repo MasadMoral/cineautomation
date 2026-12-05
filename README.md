@@ -1,11 +1,12 @@
 # cineautomation
 
-A small, opinionated **Doomsday ticket bot** for Star Cineplex — built on top of
-the `cine` seat-ranking engine in this repo.
+A small, opinionated **movie ticket bot** for Star Cineplex — built on top of
+the `cine` seat-ranking engine in this repo. It defaults to *Avengers: Doomsday*
+but works with any movie: change `DOOM_MOVIE_URL`.
 
-It does one thing: when *Avengers: Doomsday* (or any movie you point it at) opens
-ticket sales, it automatically finds the best seats, holds them, and pings you on
-Telegram with a payment link you finish in the browser.
+It does one thing: when your target movie opens ticket sales, it automatically
+finds the best seats, holds them, and pings you on Telegram with a payment link
+you finish in the browser.
 
 ## What it does
 
@@ -69,7 +70,7 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 | Command | Meaning |
 | --- | --- |
 | `/status` | Reply from the bot with live watcher state (movie, hold, seats, order). |
-| `/released` | Reply from the bot telling you whether the Doomsday show is released / a block is lockable. |
+| `/released` | Reply from the bot telling you whether the target movie is released / a block is lockable. |
 | `/force` | Run a fresh buy attempt right now (release current hold, rescan, hold, send payment link). |
 | `/ok` | Stop re-locking; you finish payment in the browser. |
 
