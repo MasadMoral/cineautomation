@@ -1128,10 +1128,16 @@ def watch_loop(
         if hit is None:
             # While waiting for a lockable block, keep listening on Telegram for
             # /status (or /ok) so the user can check liveness or stop the watcher.
-            command = bot.wait_for(
-                max(0.1, _sleep_interval(cfg)),
-                {"/ok", "ok", "/status", "status"},
-            )
+            # Telegram rate-limits getUpdates; back off instead of dying.
+            try:
+                command = bot.wait_for(
+                    max(0.1, _sleep_interval(cfg)),
+                    {"/ok", "ok", "/status", "status"},
+                )
+            except TelegramError as exc:
+                print(f"telegram: {exc}; retrying", flush=True)
+                time.sleep(min(30.0, max(5.0, cfg.tg_poll * 5)))
+                command = None
             if command is not None:
                 if command in ("/ok", "ok"):
                     _tg_send(
