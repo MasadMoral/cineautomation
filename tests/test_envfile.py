@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cine.envfile import read_env, set_values
+from cine.envfile import read_env, remove_keys, set_values
 
 
 class TestEnvFile(unittest.TestCase):
@@ -49,6 +49,22 @@ class TestEnvFile(unittest.TestCase):
             set_values(path, {"DOOM_QUANTITY": "2"})
             mode = stat.S_IMODE(path.stat().st_mode)
             self.assertEqual(mode, 0o600)
+
+    def test_remove_keys_drops_only_the_listed_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".env"
+            path.write_text(
+                "# keep\n"
+                "DOOM_MOVIE=Old title\n"
+                "export DOOM_VENUE='Old venue'\n"
+                "DOOM_VENUE_ID=v1\n"
+                "DOOM_HALL_ID=h1\n"
+            )
+            remove_keys(path, ["DOOM_MOVIE", "DOOM_VENUE"])
+            parsed = read_env(path)
+            self.assertEqual(parsed, {"DOOM_VENUE_ID": "v1", "DOOM_HALL_ID": "h1"})
+            self.assertTrue(path.read_text().startswith("# keep"))
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
 
 if __name__ == "__main__":

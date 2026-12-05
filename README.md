@@ -85,21 +85,37 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 
 The watcher is not locked to a single hall. Priority order:
 
-1. The primary hall (`DOOM_HALL` / `DOOM_HALL_ID`) — always tried first.
-2. Fallback halls from `DOOM_HALL_FALLBACKS` (comma-separated hall ids or
-   names, in priority order) — tried only when the primary hall has no
-   lockable block. Example: `DOOM_HALL_FALLBACKS=Hall 2,Hall 3`.
+1. The primary hall (`DOOM_HALL_ID`) — always tried first.
+2. Fallback venues/halls from `DOOM_HALL_FALLBACKS` (comma-separated, in
+   priority order) — tried only when the primary hall has no lockable block.
+   Tokens are **venue numbers from `--halls`** (e.g. `3` = Bashundhara) or
+   explicit hall ids/names. Example: `DOOM_HALL_FALLBACKS=4,3,9`.
 
-Halls listed in `DOOM_HALL_FALLBACK_INFO` are scanned for awareness but never
-auto-bought (useful for other cities where you only want to *know* — e.g. a
-cinema far away that is not your target.
+Every hall of a fallback venue is scanned, in venue priority order. The first
+priority venue with a lockable block wins, and the rest stay idle. Halls listed
+in `DOOM_HALL_FALLBACK_INFO` are scanned for awareness but never auto-bought
+(useful for other cities where you only want to *know*).
 
 ```bash
-DOOM_HALL_FALLBACKS="Hall 2,Hall 3" python3 doom.py --dry-run --once
-DOOM_HALL_FALLBACK_INFO="Hall 9" python3 doom.py --dry-run --once
+DOOM_HALL_FALLBACKS="4,3,9" python3 doom.py --dry-run --once
+DOOM_HALL_FALLBACK_INFO="1,5" python3 doom.py --dry-run --once
 ```
 
 `python3 doom.py --setup` now also asks for fallback halls / info-only halls.
+Venue numbers match the `--halls` list exactly (venues sorted by name).
+
+### Names come from the URL/API
+
+Do not store movie, venue, or hall names in `.env`. The movie title is resolved
+from `DOOM_MOVIE_URL` (slug) and the Star catalog; the venue/hall names come
+from the catalog using `DOOM_VENUE_ID` / `DOOM_HALL_ID`. Changing the URL is
+therefore enough to switch movies — no stale title can linger.
+
+```dotenv
+DOOM_MOVIE_URL=https://starcineplex.com/movies/resident-evil
+DOOM_VENUE_ID=1ab63a71-af64-444f-85aa-d682bfd2609c
+DOOM_HALL_ID=69ed9926-64d3-576c-b047-5bfc22b87803
+```
 
 ## Notes
 

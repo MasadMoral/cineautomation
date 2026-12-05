@@ -81,3 +81,25 @@ def set_values(path: str | Path, values: dict[str, str]) -> Path:
     except OSError:
         pass
     return target
+
+
+def remove_keys(path: str | Path, keys: list[str]) -> Path:
+    """Delete ``KEY=...`` lines (and their ``export`` form) from a .env file."""
+    target = Path(path)
+    if not target.exists() or not keys:
+        return target
+    patterns = [
+        re.compile(rf"^\s*(?:export\s+)?{re.escape(key)}\s*=") for key in keys
+    ]
+    lines = target.read_text(errors="ignore").splitlines()
+    out = [
+        line
+        for line in lines
+        if not any(pattern.match(line) for pattern in patterns)
+    ]
+    target.write_text("\n".join(out).rstrip() + "\n")
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    return target

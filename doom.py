@@ -36,7 +36,7 @@ from cine.adapters.base import Showtime  # noqa: E402
 from cine.adapters.star import Adapter, Booking, _price  # noqa: E402
 from cine.auth import SessionExpired  # noqa: E402
 from cine.booking import PaymentMethod, PaymentUnavailable, Reservation  # noqa: E402
-from cine.envfile import read_env, set_values  # noqa: E402
+from cine.envfile import read_env, remove_keys, set_values  # noqa: E402
 from cine.models import SeatKind, SeatMap  # noqa: E402
 from cine.notify import notify  # noqa: E402
 from cine.ranking import RankingConfig, SeatBlock, pick_best_blocks  # noqa: E402
@@ -198,7 +198,7 @@ class Config:
     def target(self) -> str:
         if self.pinned:
             return f"show {self.show_id} (pinned)"
-        movie = self.movie_slug or self.movie or "movie"
+        movie = self.movie or self.movie_slug or "movie"
         venue = self.venue or self.venue_id or "*"
         hall = self.hall or self.hall_id or "*"
         return (
@@ -217,18 +217,23 @@ class Config:
         )
         show_url = _env("DOOM_SHOW_URL")
         show_id = _env("DOOM_SHOW_ID") or show_id_from_url(show_url)
+        venue_id = _env("DOOM_VENUE_ID")
+        hall_id = _env("DOOM_HALL_ID")
         return cls(
-            movie=_env("DOOM_MOVIE", default="Avengers: Doomsday")
-            or "Avengers: Doomsday",
+            # Titles/names are never read from .env: the movie comes from the
+            # URL slug (then the Star catalog) and venue/hall names from the
+            # catalog.  Name env values are only kept as a legacy selector when
+            # no id is configured.
+            movie="",
             movie_url=movie_url or f"{WEB}/movies/{movie_slug}",
             movie_slug=movie_slug,
             show_id=show_id,
             show_url=show_url,
             pin_show=_env_bool("DOOM_PIN_SHOW", False),
-            venue=_env("DOOM_VENUE"),
-            venue_id=_env("DOOM_VENUE_ID"),
-            hall=_env("DOOM_HALL"),
-            hall_id=_env("DOOM_HALL_ID"),
+            venue=_env("DOOM_VENUE") if not venue_id else "",
+            venue_id=venue_id,
+            hall=_env("DOOM_HALL") if not hall_id else "",
+            hall_id=hall_id,
             hall_fallbacks=[
                 item.strip()
                 for item in _env("DOOM_HALL_FALLBACKS").split(",")
@@ -339,6 +344,29 @@ class ShowFinder:
             item.get("hallId") not in self._halls for item in raw
         ):
             self._halls = self._fetch_catalog("/catalog/api/halls")
+        self._apply_catalog_names()
+
+    def _apply_catalog_names(self) -> None:
+        """Fill display names from the Star catalog, never from stale .env text.
+
+        The movie is resolved by the URL slug and the venue/hall by their ids
+        from ``--halls``, so changing ``DOOM_MOVIE_URL`` changes every label.
+        """
+        if not self.cfg.movie:
+            slug = (self.cfg.movie_slug or "").strip().lower()
+            if slug:
+                for movie in (self._movies or {}).values():
+                    if (movie.get("slug") or "").lower() == slug:
+                        self.cfg.movie = (
+                            (movie.get("title") or {}).get("en") or ""
+                        ).strip()
+                        break
+        if not self.cfg.venue and self.cfg.venue_id:
+            venue = (self._venues or {}).get(self.cfg.venue_id) or {}
+            self.cfg.venue = ((venue.get("name") or {}).get("en") or "").strip()
+        if not self.cfg.hall and self.cfg.hall_id:
+            hall = (self._halls or {}).get(self.cfg.hall_id) or {}
+            self.cfg.hall = ((hall.get("name") or {}).get("en") or "").strip()
 
     def _movie_ids(self) -> set[str]:
         """Resolve slug first, then title.  Empty means "not published yet"."""
@@ -387,7 +415,8 @@ class ShowFinder:
             return ""
         if key.isdigit():
             number = int(key)
-            venues = list((self._venues or {}).values())
+            # Same numbering as --halls: venues sorted by name.
+            venues = _sorted_venues(list((self._venues or {}).values()))
             if 1 <= number <= len(venues):
                 return venues[number - 1]["id"]
             return ""
@@ -442,6 +471,21 @@ class ShowFinder:
                 if hall_id and hall_id not in out:
                     out.append(hall_id)
         return out
+
+    def scan_summary(self) -> str:
+        """Venue names in buy-priority order, deduplicated for status lines."""
+        names: list[str] = []
+        for hall_id in self._ordered_hall_ids():
+            hall = (self._halls or {}).get(hall_id) or {}
+            venue = (self._venues or {}).get(hall.get("venueId")) or {}
+            name = ((venue.get("name") or {}).get("en") or "").strip()
+            if name and name not in names:
+                names.append(name)
+        if not names:
+            return "all halls"
+        if len(names) > 6:
+            return ", ".join(names[:6]) + f" +{len(names) - 6} more"
+        return ", ".join(names)
 
     def _shows_for_hall(
         self, raw: list[dict], movie_ids: set[str], hall_id: str, now: datetime
@@ -505,8 +549,11 @@ class ShowFinder:
             out,
             self.cfg,
             now=now,
-            venue=(self.cfg.venue if hall_id == primary else None),
-            hall=(self.cfg.hall if hall_id == primary else None),
+            # Name filters apply to the primary hall only; fallback halls are
+            # already constrained by their id and must not be filtered by the
+            # primary venue/hall names.
+            venue=(self.cfg.venue if hall_id == primary else ""),
+            hall=(self.cfg.hall if hall_id == primary else ""),
         )
 
     def find(self) -> list[Showtime]:
@@ -576,7 +623,7 @@ def showtime_from_config(cfg: Config) -> Showtime:
             pass
     return Showtime(
         id=cfg.show_id,
-        movie=cfg.movie,
+        movie=cfg.movie or cfg.movie_slug or "movie",
         hall=cfg.hall or cfg.hall_id or "selected hall",
         venue=cfg.venue or cfg.venue_id,
         starts_at=when,
@@ -810,7 +857,8 @@ def scan(
         else (finder.find() if finder else [])
     )
     if not shows:
-        reporter.say(f"waiting: no {cfg.target}")
+        scan_note = f" · scanning {finder.scan_summary()}" if finder else ""
+        reporter.say(f"waiting: no {cfg.target}{scan_note}")
         return None
 
     for show in shows:
@@ -898,11 +946,13 @@ def _tg_send(bot: TelegramBot | None, text: str) -> bool:
         return False
 
 
-def _watcher_status(cfg: Config, hit: Hit | None = None) -> str:
+def _watcher_status(
+    cfg: Config, hit: Hit | None = None, finder: ShowFinder | None = None
+) -> str:
     """Status reply sent when the user texts the bot /status."""
     lines = [
         "DOOM WATCHER STATUS",
-        f"movie: {cfg.movie_slug or cfg.movie}",
+        f"movie: {cfg.movie or cfg.movie_slug}",
         f"target: {cfg.target}",
         f"format: {cfg.screen_format} · max ৳{cfg.max_seat_price:,.0f}/seat · "
         f"recliners {'allowed' if cfg.allow_recliner else 'off'}",
@@ -910,6 +960,11 @@ def _watcher_status(cfg: Config, hit: Hit | None = None) -> str:
         f"seats: {cfg.quantity}",
         f"state: {'holding' if hit is not None and hit.reservation is not None else 'waiting'}",
     ]
+    if finder is not None:
+        lines.append(f"buy priority: {finder.scan_summary()}")
+        info = finder._info_only_hall_ids()
+        if info:
+            lines.append(f"info-only halls: {len(info)}")
     if hit is not None and hit.reservation is not None:
         lines.append(f"seats: {list(hit.reservation.seats)}")
         lines.append(f"order: {hit.reservation.order_id}")
@@ -926,7 +981,7 @@ def _released_text(cfg: Config, finder: ShowFinder | None) -> str:
         return f"/released check failed: {str(exc)[:200]}"
     if found:
         return f"RELEASED — {found[0]}"
-    return f"{cfg.movie_slug or cfg.movie} not released yet; still waiting."
+    return f"{cfg.movie or cfg.movie_slug} not released yet; still waiting."
 
 
 def _print_hold(hit: Hit, reservation: Reservation, elapsed: float | None = None) -> None:
@@ -1123,7 +1178,7 @@ def _watch_hold(
                 return None
             else:
                 # /status: answer with the watcher's current state.
-                _tg_send(bot, _watcher_status(cfg, hit))
+                _tg_send(bot, _watcher_status(cfg, hit, finder))
                 print("telegram: /status received.", flush=True)
 
         now = time.monotonic()
@@ -1195,7 +1250,7 @@ def _start_text(cfg: Config) -> str:
     recliner = "recliners allowed" if cfg.allow_recliner else "no recliners"
     return (
         "Doomsday watcher started.\n"
-        f"Movie: {cfg.movie} ({cfg.movie_slug or 'title match'})\n"
+        f"Movie: {cfg.movie or cfg.movie_slug or 'movie'} ({cfg.movie_slug or 'title match'})\n"
         f"Target: {cfg.target}\n"
         f"Format: {cfg.screen_format} · {price} · {recliner}\n"
         "I poll only public availability while watching; I sign in only when "
@@ -1231,7 +1286,7 @@ def _force_buy(
     if hit is None:
         _tg_send(
             bot,
-            f"/force: no {cfg.movie_slug or cfg.movie} seat block found right now; "
+            f"/force: no {cfg.movie or cfg.movie_slug} seat block found right now; "
             "still watching.",
         )
         print("telegram: /force buy found nothing.", flush=True)
@@ -1337,11 +1392,11 @@ def watch_loop(
                     if result is not None:
                         return result
                 else:
-                    _tg_send(bot, _watcher_status(cfg, None))
+                    _tg_send(bot, _watcher_status(cfg, None, finder))
                     print("telegram: /status received.", flush=True)
 
         if deadline is not None and time.monotonic() >= deadline:
-            _tg_send(bot, f"Timed out waiting for {cfg.movie} seats.")
+            _tg_send(bot, f"Timed out waiting for {cfg.movie or cfg.movie_slug} seats.")
             print(f"timed out after {cfg.max_wait:.0f}s without a seat.")
             return 1
 
@@ -1634,14 +1689,29 @@ def _setup_bool(prompt: str, default: bool) -> bool:
     return raw in {"y", "yes", "1", "true", "on"}
 
 
+def _venue_name(venue: dict) -> str:
+    """Venue name from either a catalog dict or a saved-catalog entry."""
+    name = venue.get("name")
+    if isinstance(name, dict):
+        return (name.get("en") or "").strip()
+    return (name or "").strip()
+
+
+def _venue_sort_key(venue: dict) -> str:
+    """The exact ordering used by ``--halls`` (case-sensitive name sort)."""
+    return _venue_name(venue)
+
+
+def _sorted_venues(venues: list[dict]) -> list[dict]:
+    return sorted(venues, key=_venue_sort_key)
+
+
 def build_hall_catalog(adapter: Adapter | None = None) -> dict:
     """Fetch every venue and hall id from the public catalog."""
     adapter = adapter or Adapter()
     halls = adapter.halls()
     venues: list[dict] = []
-    for venue in sorted(
-        adapter.venues(), key=lambda item: (item.get("name") or {}).get("en", "")
-    ):
+    for venue in _sorted_venues(adapter.venues()):
         venue_id = venue["id"]
         own = [
             {
@@ -1690,10 +1760,10 @@ def load_hall_catalog(path: Path = HALLS_FILE) -> dict | None:
 
 
 def print_hall_catalog(catalog: dict) -> None:
-    venues = catalog.get("venues") or []
+    venues = _sorted_venues(catalog.get("venues") or [])
     for venue_index, venue in enumerate(venues, 1):
         print(
-            f"[{venue_index}] {venue.get('name', '?')}"
+            f"[{venue_index}] {_venue_name(venue) or '?'}"
             f" ({venue.get('city') or '?'}) · id {venue.get('id')}"
         )
         for hall_index, hall in enumerate(venue.get("halls") or [], 1):
@@ -1729,27 +1799,27 @@ def _catalog_venue_pick(
     catalog: dict, current_id: str, current_name: str
 ) -> dict | None:
     """Numbered venue picker; blank keeps the current value."""
-    venues = catalog.get("venues") or []
+    venues = _sorted_venues(catalog.get("venues") or [])
     if not venues:
         return None
     print()
     print("Venues:")
     for index, venue in enumerate(venues, 1):
-        print(f"  [{index}] {venue.get('name', '?')} · id {venue.get('id')}")
+        print(f"  [{index}] {_venue_name(venue) or '?'} · id {venue.get('id')}")
     current = current_name or current_id or "not set"
     raw = _setup_ask(f"Venue number (blank = keep {current})")
     if not raw:
         for venue in venues:
             if current_id and venue.get("id") == current_id:
                 return venue
-            if current_name and (venue.get("name") or "").lower() == current_name.lower():
+            if current_name and _venue_name(venue).lower() == current_name.lower():
                 return venue
         return None
     if raw.isdigit() and 1 <= int(raw) <= len(venues):
         return venues[int(raw) - 1]
     needle = raw.lower()
     for venue in venues:
-        if venue.get("id") == raw or needle in (venue.get("name") or "").lower():
+        if venue.get("id") == raw or needle in _venue_name(venue).lower():
             return venue
     print(f"no venue matched {raw!r}; keeping the current value.")
     return None
@@ -1808,10 +1878,6 @@ def run_setup() -> int:
         current.get("DOOM_MOVIE_SLUG")
         or movie_slug_from_url(movie_url)
         or DEFAULT_MOVIE_SLUG,
-    )
-    movie = _setup_ask(
-        "Movie title (fallback)",
-        current.get("DOOM_MOVIE", "Avengers: Doomsday"),
     )
     screen_format = normalize_format(
         _setup_ask("Screen format (2D only)", current.get("DOOM_FORMAT", "2D"))
@@ -1930,7 +1996,6 @@ def run_setup() -> int:
     )
 
     values = {
-        "DOOM_MOVIE": movie,
         "DOOM_MOVIE_URL": movie_url,
         "DOOM_MOVIE_SLUG": movie_slug,
         "DOOM_FORMAT": screen_format,
@@ -1939,9 +2004,7 @@ def run_setup() -> int:
         "DOOM_PIN_SHOW": "1" if pin_show else "0",
         "DOOM_SHOW_URL": show_url,
         "DOOM_SHOW_ID": show_id,
-        "DOOM_VENUE": venue,
         "DOOM_VENUE_ID": venue_id,
-        "DOOM_HALL": hall,
         "DOOM_HALL_ID": hall_id,
         "DOOM_HALL_FALLBACKS": fallback_halls,
         "DOOM_HALL_FALLBACK_INFO": fallback_info,
@@ -1959,6 +2022,18 @@ def run_setup() -> int:
         "DOOM_ACCEPT_TERMS": "1" if terms else "0",
         "DOOM_OPEN_BROWSER": "1" if open_browser else "0",
     }
+    # Names are display-only and come from the URL/catalog.  Keep them in .env
+    # only for legacy name-only selectors (no id configured); otherwise remove
+    # stale values so a URL change cannot leave an old name behind.
+    obsolete = ["DOOM_MOVIE"]
+    if venue_id:
+        obsolete.append("DOOM_VENUE")
+    elif venue:
+        values["DOOM_VENUE"] = venue
+    if hall_id:
+        obsolete.append("DOOM_HALL")
+    elif hall:
+        values["DOOM_HALL"] = hall
     defaults = {
         "DOOM_INTERVAL": "1",
         "DOOM_TOP": "5",
@@ -1984,6 +2059,8 @@ def run_setup() -> int:
             values[key] = value
 
     set_values(path, values)
+    if obsolete:
+        remove_keys(path, obsolete)
     print(f"\nwrote {path} (mode 600); credentials were not printed.")
 
     if phone and normalize_phone(phone) is None:
@@ -2177,7 +2254,7 @@ def main(argv: list[str] | None = None) -> int:
             return _finish(hit, cfg, started, bot)
 
         if args.once or not cfg.arm:
-            print(f"no matching {cfg.movie_slug or cfg.movie} seats right now.")
+            print(f"no matching {cfg.movie or cfg.movie_slug} seats right now.")
             return 1
 
         if deadline is not None and time.monotonic() >= deadline:

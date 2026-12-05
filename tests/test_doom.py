@@ -46,10 +46,27 @@ class TestConfig(unittest.TestCase):
         }
         with patch.dict(os.environ, env, clear=True):
             cfg = doom.Config.from_env()
-        self.assertEqual(cfg.movie, "Avengers: Doomsday")
+        self.assertEqual(cfg.movie, "")
+        self.assertEqual(cfg.movie_slug, "avengers-doomsday")
         self.assertEqual(cfg.quantity, 3)
         self.assertEqual(cfg.phone, "01712345678")
         self.assertEqual(cfg.watch, False)
+
+    def test_stale_name_env_values_are_ignored(self):
+        env = {
+            "DOOM_MOVIE_URL": "https://starcineplex.com/movies/resident-evil",
+            "DOOM_MOVIE": "Avengers: Doomsday",
+            "DOOM_VENUE_ID": "v1",
+            "DOOM_VENUE": "Old Venue",
+            "DOOM_HALL_ID": "h1",
+            "DOOM_HALL": "Old Hall",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            cfg = doom.Config.from_env()
+        self.assertEqual(cfg.movie, "")
+        self.assertEqual(cfg.movie_slug, "resident-evil")
+        self.assertEqual(cfg.venue, "")
+        self.assertEqual(cfg.hall, "")
 
     def test_movie_slug_and_pinned_show(self):
         env = {
@@ -246,6 +263,20 @@ class TestDiscovery(unittest.TestCase):
             cfg=cfg,
         )
 
+    def test_catalog_supplies_display_names(self):
+        cfg = doom.Config(
+            movie_slug="avengers-doomsday",
+            venue_id="v1",
+            hall_id="h1",
+            screen_format="2D",
+        )
+        finder = self._finder(cfg)
+        finder.warm()
+        self.assertEqual(cfg.movie, "Avengers: Doomsday")
+        self.assertEqual(cfg.venue, "Centrepoint, Uttara")
+        self.assertEqual(cfg.hall, "Hall 1")
+        self.assertIn("Avengers: Doomsday", cfg.target)
+
     def test_slug_discovers_only_the_first_2d_show(self):
         finder = self._finder(
             doom.Config(
@@ -425,13 +456,32 @@ class TestDiscovery(unittest.TestCase):
                 movie_slug="avengers-doomsday",
                 venue_id="v1",
                 hall_id="h1",
-                hall_fallbacks=["2"],
+                hall_fallbacks=["1"],
                 screen_format="2D",
             )
         )
         finder.warm()
-        self.assertEqual(finder._resolve_venue_id("2"), "v2")
+        # Venue numbers use the same name-sorted order as --halls, so "1" is
+        # Bali Arcade (v2) here, not the primary Centrepoint venue.
+        self.assertEqual(finder._resolve_venue_id("1"), "v2")
+        self.assertEqual(finder._resolve_venue_id("2"), "v1")
         self.assertEqual(finder._ordered_hall_ids(), ["h1", "h3"])
+
+    def test_scan_summary_lists_venues_in_priority_order(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h1",
+                hall_fallbacks=["1"],
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual(
+            finder.scan_summary(),
+            "Centrepoint, Uttara, Bali Arcade, Chattogram",
+        )
 
 
 class TestBlockFilters(unittest.TestCase):
