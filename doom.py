@@ -799,6 +799,17 @@ def _watcher_status(cfg: Config, hit: Hit | None = None) -> str:
     return "\n".join(lines)
 
 
+def _released_text(cfg: Config, finder: ShowFinder | None) -> str:
+    """Reply text for /released: has the Doomsday show actually released?"""
+    try:
+        found = finder.find() if finder is not None else []
+    except Exception as exc:  # noqa: BLE001 - report, keep watching
+        return f"/released check failed: {str(exc)[:200]}"
+    if found:
+        return f"RELEASED — {found[0]}"
+    return f"{cfg.movie_slug or cfg.movie} not released yet; still waiting."
+
+
 def _print_hold(hit: Hit, reservation: Reservation, elapsed: float | None = None) -> None:
     print()
     print(f"show : {hit.show}")
@@ -904,7 +915,7 @@ def _cancel_release(booking: FastBooking, reservation: Reservation) -> None:
 
 
 def _watch_hold(
-    hit: Hit, cfg: Config, bot: TelegramBot, started: float
+    hit: Hit, cfg: Config, bot: TelegramBot, started: float, finder: ShowFinder | None = None
 ) -> int | None:
     """Keep the seats locked and resend the link until /ok.
 
@@ -954,7 +965,10 @@ def _watch_hold(
             max(0.0, next_status - now),
         )
         try:
-            command = bot.wait_for(max(0.1, wait), {"/ok", "ok", "/status", "status"})
+            command = bot.wait_for(
+                max(0.1, wait),
+                {"/ok", "ok", "/status", "status", "/released", "released"},
+            )
         except TelegramError as exc:
             print(f"telegram: {exc}; retrying", flush=True)
             time.sleep(1)
@@ -977,9 +991,13 @@ def _watch_hold(
                         booking, reservation, cfg.pay_wait, cfg.pay_poll, bot, hit.show
                     )
                 return 0
-            # /status: answer with the watcher's current state.
-            _tg_send(bot, _watcher_status(cfg, hit))
-            print("telegram: /status received.", flush=True)
+            if command in ("/released", "released"):
+                _tg_send(bot, _released_text(cfg, finder))
+                print("telegram: /released received.", flush=True)
+            else:
+                # /status: answer with the watcher's current state.
+                _tg_send(bot, _watcher_status(cfg, hit))
+                print("telegram: /status received.", flush=True)
 
         now = time.monotonic()
         if now >= next_status:
@@ -1103,7 +1121,7 @@ def watch_loop(
             hit = None
 
         if hit is not None and hit.reservation is not None:
-            result = _watch_hold(hit, cfg, bot, started)
+            result = _watch_hold(hit, cfg, bot, started, finder)
             if result is not None:
                 return result
             # The hold was lost.  Drop the token and go back to anonymous
@@ -1132,7 +1150,7 @@ def watch_loop(
             try:
                 command = bot.wait_for(
                     max(0.1, _sleep_interval(cfg)),
-                    {"/ok", "ok", "/status", "status"},
+                    {"/ok", "ok", "/status", "status", "/released", "released"},
                 )
             except TelegramError as exc:
                 print(f"telegram: {exc}; retrying", flush=True)
@@ -1145,6 +1163,11 @@ def watch_loop(
                         "Stop requested via /ok; nothing is being held right now.",
                     )
                     print("telegram: /ok received while waiting.", flush=True)
+                elif command in ("/released", "released"):
+                    # Liveness + release check straight from the watcher loop.
+                    reply = _released_text(cfg, finder)
+                    _tg_send(bot, reply)
+                    print("telegram: /released received.", flush=True)
                 else:
                     _tg_send(bot, _watcher_status(cfg, None))
                     print("telegram: /status received.", flush=True)

@@ -64,6 +64,14 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 | `python3 doom.py --setup` | Interactive `.env` writer. |
 | `python3 doom.py --tg-test` | Telegram connectivity test. |
 
+### Telegram bot commands (while the watcher is armed)
+
+| Command | Meaning |
+| --- | --- |
+| `/status` | Reply from the bot with live watcher state (movie, hold, seats, order). |
+| `/released` | Reply from the bot telling you whether the Doomsday show is released / a block is lockable. |
+| `/ok` | Stop re-locking; you finish payment in the browser. |
+
 ## How the watcher stays safe
 
 - **Anonymous watching**: no cookies/token while polling; signs in only when a

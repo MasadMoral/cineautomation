@@ -373,6 +373,18 @@ class FakeAuth:
         return self._token
 
 
+class _StubFinder:
+    """Minimal ShowFinder stand-in so /released replies can be tested."""
+
+    def __init__(self, found: list | None = None) -> None:
+        self._found = found or []
+        self.calls = 0
+
+    def find(self) -> list:
+        self.calls += 1
+        return self._found
+
+
 class FakeHttp:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -436,6 +448,26 @@ class TestAnonymousWatch(unittest.TestCase):
         self.assertIn("order-1", text)
         self.assertIn("D05", text)
         self.assertIn("waiting", doom._watcher_status(doom.Config()))
+
+    def test_released_text_when_still_waiting(self):
+        finder = _StubFinder()
+        text = doom._released_text(doom.Config(), finder)
+        self.assertIn("not released yet", text)
+        self.assertIn("waiting", text)
+
+    def test_released_text_when_found(self):
+        finder = _StubFinder(found=[show("show-1")])
+        text = doom._released_text(doom.Config(), finder)
+        self.assertIn("RELEASED", text)
+        self.assertIn("Avengers: Doomsday", text)
+
+    def test_released_text_survives_finder_errors(self):
+        class Boom:
+            def find(self) -> list:
+                raise RuntimeError("boom")
+
+        text = doom._released_text(doom.Config(), Boom())
+        self.assertIn("failed", text)
 
 
 class TestEnvLoading(unittest.TestCase):
