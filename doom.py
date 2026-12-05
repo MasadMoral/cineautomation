@@ -369,11 +369,7 @@ class ShowFinder:
         return primary
 
     def _resolve_hall_id(self, token: str) -> str:
-        """Resolve a hall name, hall id, or hall number to a hall id.
-
-        Hall numbers (``1``-``9``) are accepted and resolved against the primary
-        venue's hall list, matching the interactive ``--setup``/``--halls`` pickers.
-        """
+        """Resolve a hall name or hall id to a hall id via the hall catalog."""
         key = (token or "").strip().lower()
         if not key:
             return ""
@@ -382,15 +378,43 @@ class ShowFinder:
             name = ((hall.get("name") or {}).get("en") or "").strip().lower()
             if key == (hall_id or "").lower() or key == name:
                 return hall_id
-        if key.isdigit():
-            venue_id = (self.cfg.venue_id or "").strip()
-            for hall_id, hall in halls.items():
-                if venue_id and hall.get("venueId") != venue_id:
-                    continue
-                name = ((hall.get("name") or {}).get("en") or "").strip().lower()
-                if name == f"hall {key}" or name.startswith(f"hall {key} "):
-                    return hall_id
         return ""
+
+    def _resolve_venue_id(self, token: str) -> str:
+        """Resolve a venue number (from the --halls list), id, or name."""
+        key = (token or "").strip().lower()
+        if not key:
+            return ""
+        if key.isdigit():
+            number = int(key)
+            venues = list((self._venues or {}).values())
+            if 1 <= number <= len(venues):
+                return venues[number - 1]["id"]
+            return ""
+        for venue_id, venue in (self._venues or {}).items():
+            if key == (venue_id or "").lower() or key == (
+                venue.get("name") or {}
+            ).get("en", "").lower():
+                return venue_id
+        return ""
+
+    def _fallback_hall_ids(self, token: str) -> list[str]:
+        """Halls for one fallback token: a hall name/id, or every hall of a
+        numbered venue (the --halls numbering)."""
+        key = (token or "").strip().lower()
+        if not key:
+            return []
+        if key.isdigit():
+            venue_id = self._resolve_venue_id(key)
+            if not venue_id:
+                return []
+            return [
+                hall_id
+                for hall_id, hall in (self._halls or {}).items()
+                if hall.get("venueId") == venue_id
+            ]
+        resolved = self._resolve_hall_id(key)
+        return [resolved] if resolved else []
 
     def _ordered_hall_ids(self) -> list[str]:
         """Primary hall first, then buy fallbacks in priority order.
@@ -405,18 +429,18 @@ class ShowFinder:
         if primary:
             ordered.append(primary)
         for token in self.cfg.hall_fallbacks:
-            hall_id = self._resolve_hall_id(token)
-            if hall_id and hall_id not in ordered:
-                ordered.append(hall_id)
+            for hall_id in self._fallback_hall_ids(token):
+                if hall_id and hall_id not in ordered:
+                    ordered.append(hall_id)
         return ordered
 
     def _info_only_hall_ids(self) -> list[str]:
         """Halls from ``DOOM_HALL_FALLBACK_INFO``: scan, but never auto-buy."""
         out: list[str] = []
         for token in self.cfg.hall_fallback_info:
-            hall_id = self._resolve_hall_id(token)
-            if hall_id and hall_id not in out:
-                out.append(hall_id)
+            for hall_id in self._fallback_hall_ids(token):
+                if hall_id and hall_id not in out:
+                    out.append(hall_id)
         return out
 
     def _shows_for_hall(

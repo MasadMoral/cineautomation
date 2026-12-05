@@ -301,7 +301,10 @@ class TestDiscovery(unittest.TestCase):
                     }
                 ]
             if path == "/catalog/api/venues":
-                return [{"id": "v1", "name": {"en": "Centrepoint, Uttara"}}]
+                return [
+                    {"id": "v1", "name": {"en": "Centrepoint, Uttara"}},
+                    {"id": "v2", "name": {"en": "Bali Arcade, Chattogram"}},
+                ]
             if path == "/catalog/api/halls":
                 return [
                     {
@@ -317,6 +320,13 @@ class TestDiscovery(unittest.TestCase):
                         "name": {"en": "Hall 2"},
                         "tier": "Standard",
                         "capacity": 100,
+                    },
+                    {
+                        "id": "h3",
+                        "venueId": "v2",
+                        "name": {"en": "Hall 1"},
+                        "tier": "Premium",
+                        "capacity": 85,
                     },
                 ]
             if path == "/inventory/api/shows":
@@ -409,7 +419,7 @@ class TestDiscovery(unittest.TestCase):
         self.assertEqual(finder._primary_hall_id(), "h2")
         self.assertEqual([item.id for item in finder.find()], ["show-h2"])
 
-    def test_fallback_hall_numbers_resolve_within_the_primary_venue(self):
+    def test_fallback_hall_numbers_resolve_to_venues(self):
         finder = self._fallback_finder(
             doom.Config(
                 movie_slug="avengers-doomsday",
@@ -420,8 +430,8 @@ class TestDiscovery(unittest.TestCase):
             )
         )
         finder.warm()
-        self.assertEqual(finder._resolve_hall_id("2"), "h2")
-        self.assertEqual(finder._ordered_hall_ids(), ["h1", "h2"])
+        self.assertEqual(finder._resolve_venue_id("2"), "v2")
+        self.assertEqual(finder._ordered_hall_ids(), ["h1", "h3"])
 
 
 class TestBlockFilters(unittest.TestCase):
