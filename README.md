@@ -99,6 +99,8 @@ DOOM_HALL_FALLBACKS="Hall 2,Hall 3" python3 doom.py --dry-run --once
 DOOM_HALL_FALLBACK_INFO="Hall 9" python3 doom.py --dry-run --once
 ```
 
+`python3 doom.py --setup` now also asks for fallback halls / info-only halls.
+
 ## Notes
 
 - Card/OTP/3-D Secure are intentionally never automated.

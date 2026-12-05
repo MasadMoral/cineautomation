@@ -1346,6 +1346,18 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         cfg.hall = args.hall.strip()
     if args.hall_id is not None:
         cfg.hall_id = args.hall_id.strip()
+    if args.hall_fallback is not None:
+        cfg.hall_fallbacks = [
+            item.strip()
+            for item in args.hall_fallback.split(",")
+            if item.strip()
+        ]
+    if args.hall_fallback_info is not None:
+        cfg.hall_fallback_info = [
+            item.strip()
+            for item in args.hall_fallback_info.split(",")
+            if item.strip()
+        ]
     if args.format is not None:
         cfg.screen_format = normalize_format(args.format) or "2D"
     if args.max_seat_price is not None:
@@ -1449,6 +1461,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--venue-id", help="exact venue id from --halls")
     parser.add_argument("--hall", help="hall name filter")
     parser.add_argument("--hall-id", help="exact hall id from --halls")
+    parser.add_argument(
+        "--hall-fallback",
+        help="fallback hall id/name (repeatable or comma-separated, priority order)",
+    )
+    parser.add_argument(
+        "--hall-fallback-info",
+        help="info-only hall id/name (never auto-buy; e.g. other cities)",
+    )
     parser.add_argument(
         "--format",
         help="strict screen format (default: 2D; never matches 3D)",
@@ -1806,6 +1826,15 @@ def run_setup() -> int:
         hall = _setup_ask("Hall name", hall)
         hall_id = _setup_ask("Hall id (optional)", hall_id)
 
+    fallback_halls = _setup_ask(
+        "Fallback halls (comma-separated, priority order; blank = none)",
+        current.get("DOOM_HALL_FALLBACKS", ""),
+    )
+    fallback_info = _setup_ask(
+        "Info-only halls (comma-separated, never auto-buy; e.g. other cities)",
+        current.get("DOOM_HALL_FALLBACK_INFO", ""),
+    )
+
     pin_show = _setup_bool(
         "Pin one specific show URL (usually no)?",
         current.get("DOOM_PIN_SHOW") == "1",
@@ -1878,6 +1907,8 @@ def run_setup() -> int:
         "DOOM_VENUE_ID": venue_id,
         "DOOM_HALL": hall,
         "DOOM_HALL_ID": hall_id,
+        "DOOM_HALL_FALLBACKS": fallback_halls,
+        "DOOM_HALL_FALLBACK_INFO": fallback_info,
         "DOOM_DATE": show_date,
         "DOOM_TIME": show_time,
         "DOOM_QUANTITY": quantity,
