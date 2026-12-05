@@ -36,9 +36,71 @@ API = "https://api.kichole.com"
 WEB = "https://starcineplex.com"
 
 # Next.js server-action ids, read from the checkout bundle. They are build
-# hashes, not secrets, and change when Star deploys a new build.
-ACTION_QUOTE = "401e429f63f58da81cf87ffd53e83af605f6a37f82"
-ACTION_PAY = "404e9a6392f6591e10c8dd758148714c1529a15a38"
+# hashes, not secrets, and change when Star deploys a new build.  If Star ships
+# a new build these go stale and every call returns HTTP 409 ("Server Action
+# unavailable"); the Booking then re-reads the live bundle and retries once.
+ACTION_QUOTE = "40d6d048e392aed393f0827e7f5a39efd78569ec74"
+ACTION_PAY = "406a825baae6b3ceac0ac81851f64b6f2ae8c56fd8"
+QUOTE_ACTION_NAMES = ("quoteDirectOrder", "quoteOrder", "quote")
+PAY_ACTION_NAMES = ("startDirectPayment", "startPayment", "payDirectOrder")
+
+_SERVER_REF_RE = re.compile(r"createServerReference\)?\((.*?)\)", re.S)
+_HEX_ID_RE = re.compile(r'"([0-9a-f]{40,42})"')
+_SERVER_NAME_RE = re.compile(r'"([A-Za-z][A-Za-z0-9_]*)"')
+_CHUNK_RE = re.compile(r"(?:/_next/)?static/chunks/[A-Za-z0-9_\-./]+?\.js")
+
+
+def server_actions_from_js(text: str) -> dict[str, str]:
+    """Map ``createServerReference("<hash>", ..., "<name>")`` names to hashes."""
+    found: dict[str, str] = {}
+    for match in _SERVER_REF_RE.finditer(text or ""):
+        args = match.group(1)
+        action_id = _HEX_ID_RE.search(args)
+        names = _SERVER_NAME_RE.findall(args)
+        if action_id and names:
+            found[names[-1]] = action_id.group(1)
+    return found
+
+
+def _chunk_paths(text: str) -> list[str]:
+    out: list[str] = []
+    for match in _CHUNK_RE.findall(text or ""):
+        path = match if match.startswith("/") else "/_next/" + match
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def discover_server_actions(web: HttpSession, max_chunks: int = 60) -> dict[str, str]:
+    """Read the live checkout page + JS chunks and return action name -> hash."""
+    try:
+        page = web.request("GET", "/checkout")
+    except Exception:  # noqa: BLE001 - discovery is best effort
+        return {}
+    if page.status_code >= 400:
+        return {}
+    actions = server_actions_from_js(page.text)
+    queue = _chunk_paths(page.text)
+    seen: set[str] = set()
+    while queue and len(seen) < max_chunks:
+        path = queue.pop(0)
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            chunk = web.request("GET", path)
+        except Exception:  # noqa: BLE001 - skip a broken chunk
+            continue
+        if chunk.status_code != 200:
+            continue
+        actions.update(server_actions_from_js(chunk.text))
+        if any(name in actions for name in QUOTE_ACTION_NAMES) and any(
+            name in actions for name in PAY_ACTION_NAMES
+        ):
+            break
+        queue.extend(path for path in _chunk_paths(chunk.text) if path not in seen)
+    return actions
+
 
 STATUS_MAP = {
     "available": SeatStatus.AVAILABLE,
@@ -280,6 +342,14 @@ def _error_message(data: dict) -> str:
     return f"{code}: {detail}" if detail else str(code)
 
 
+class CheckoutUnavailable(PaymentUnavailable):
+    """The site-wide checkout action is unavailable (usually a new build).
+
+    This is not a lost-seat race: no block can succeed until the action ids are
+    refreshed, so callers should stop trying blocks for this scan.
+    """
+
+
 class Booking:
     """Hold seats through inventory, then start the site's payment session.
 
@@ -299,6 +369,7 @@ class Booking:
         self.http = http or HttpSession(API)
         self.web = web or self.auth.session
         self.phone = os.environ.get("CINE_PHONE", "").strip()
+        self._actions: dict[str, str] = {}
 
     # -- transport -------------------------------------------------------
     def _token(self, required: bool = False) -> str | None:
@@ -342,7 +413,32 @@ class Booking:
             raise PaymentUnavailable(f"{resp.status_code} from {path}: {detail}")
         return resp.json() if resp.content else {}
 
-    def _action(self, action_id: str, payload: dict) -> dict:
+    def _action_id(self, kind: str) -> str:
+        names = QUOTE_ACTION_NAMES if kind == "quote" else PAY_ACTION_NAMES
+        for name in names:
+            if name in self._actions:
+                return self._actions[name]
+        return ACTION_QUOTE if kind == "quote" else ACTION_PAY
+
+    def _refresh_actions(self) -> bool:
+        """Re-read the live checkout bundle after a stale-action 409."""
+        try:
+            found = discover_server_actions(self.web)
+        except Exception:  # noqa: BLE001 - keep the original error if this fails
+            return False
+        if not found:
+            return False
+        self._actions = found
+        return True
+
+    def _action(
+        self,
+        action_id: str,
+        payload: dict,
+        *,
+        kind: str | None = None,
+        allow_refresh: bool = True,
+    ) -> dict:
         resp = self.web.request(
             "POST",
             "/checkout",
@@ -356,10 +452,22 @@ class Booking:
             },
         )
         if resp.status_code >= 400:
-            raise PaymentUnavailable(
+            stale = resp.status_code == 409 or "Server Action unavailable" in (
+                resp.text or ""
+            )
+            if allow_refresh and kind and stale and self._refresh_actions():
+                fresh = self._action_id(kind)
+                if fresh and fresh != action_id:
+                    return self._action(
+                        fresh, payload, kind=kind, allow_refresh=False
+                    )
+            message = (
                 f"checkout action failed with HTTP {resp.status_code}: "
                 f"{resp.text[:300]}"
             )
+            if stale:
+                raise CheckoutUnavailable(message)
+            raise PaymentUnavailable(message)
         return _rsc_result(resp.text)
 
     # -- holds -----------------------------------------------------------
@@ -429,13 +537,14 @@ class Booking:
         if not held and reservation.expires_at:
             held = reservation.expires_at.astimezone(timezone.utc).isoformat()
         data = self._action(
-            ACTION_QUOTE,
+            self._action_id("quote"),
             {
                 "showId": reservation.raw["show_id"],
                 "seatIds": list(reservation.seats),
                 "holdExpiresAt": held,
                 "food": [],
             },
+            kind="quote",
         )
         if not data.get("ok"):
             raise PaymentUnavailable(_error_message(data))
@@ -497,7 +606,7 @@ class Booking:
             "lang": "en",
             "food": [],
         }
-        data = self._action(ACTION_PAY, payload)
+        data = self._action(self._action_id("pay"), payload, kind="pay")
         if not data.get("ok"):
             raise PaymentUnavailable(_error_message(data))
 

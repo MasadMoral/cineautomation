@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO))
 
 from cine.adapters.base import Showtime  # noqa: E402
-from cine.adapters.star import Adapter, Booking, _price  # noqa: E402
+from cine.adapters.star import Adapter, Booking, CheckoutUnavailable, _price  # noqa: E402
 from cine.auth import SessionExpired  # noqa: E402
 from cine.booking import PaymentMethod, PaymentUnavailable, Reservation  # noqa: E402
 from cine.envfile import read_env, remove_keys, set_values  # noqa: E402
@@ -836,6 +836,10 @@ def _try_block(
         return reservation
     except SessionExpired:
         raise
+    except CheckoutUnavailable:
+        if reservation is not None:
+            _release(booking, reservation)
+        raise
     except Exception as exc:  # noqa: BLE001 - a lost block must not stop the run
         detail = str(exc).strip().replace("\n", " ")
         print(f"retry: {_seat_ids(block.ids)} failed: {detail[:220]}", flush=True)
@@ -887,15 +891,22 @@ def scan(
         # polling above never sends cookies or an Authorization header.
         booking.ensure_auth()
 
-        for index, block in enumerate(blocks, 1):
-            print(
-                f"try  : {_seat_ids(block.ids)}  ({block.describe()})",
-                flush=True,
-            )
-            reservation = _try_block(booking, show, block, cfg)
-            if reservation is not None:
-                return Hit(show, block, reservation, booking)
-            print(f"retry: block {index} lost; next candidate", flush=True)
+        try:
+            for index, block in enumerate(blocks, 1):
+                print(
+                    f"try  : {_seat_ids(block.ids)}  ({block.describe()})",
+                    flush=True,
+                )
+                reservation = _try_block(booking, show, block, cfg)
+                if reservation is not None:
+                    return Hit(show, block, reservation, booking)
+                print(f"retry: block {index} lost; next candidate", flush=True)
+        except CheckoutUnavailable as exc:
+            # A stale Next.js action / broken checkout is site-wide, so trying
+            # the remaining blocks or halls would only hammer Star.  Wait for
+            # the next poll (the action ids were already refreshed once).
+            reporter.say(f"checkout unavailable: {str(exc)[:200]}")
+            return None
 
     return None
 

@@ -6,7 +6,13 @@ import json
 import unittest
 from datetime import datetime, timezone
 
-from cine.adapters.star import Booking, _parse_dt, _rsc_result
+from cine.adapters.star import (
+    ACTION_QUOTE,
+    Booking,
+    _parse_dt,
+    _rsc_result,
+    server_actions_from_js,
+)
 from cine.adapters.base import Showtime
 from cine.booking import PaymentMethod, PaymentUnavailable
 
@@ -231,7 +237,7 @@ class TestPay(unittest.TestCase):
         self.assertEqual(pay_body["termsVersion"], 7)
         self.assertEqual(
             web.calls[0]["headers"]["Next-Action"],
-            "401e429f63f58da81cf87ffd53e83af605f6a37f82",
+            ACTION_QUOTE,
         )
 
     def test_missing_phone_is_reported_before_payment(self):
@@ -248,6 +254,68 @@ class TestPay(unittest.TestCase):
         reservation = booking.reserve(SHOW, ["D03"])
         with self.assertRaises(PaymentUnavailable):
             booking.pay(reservation, PaymentMethod("saved_card"))
+
+
+class TestActionDiscovery(unittest.TestCase):
+    def test_maps_create_server_reference_names(self):
+        quote = "a" * 40
+        pay = "b" * 40
+        js = (
+            '(0,N.createServerReference)("'
+            + quote
+            + '",N.callServer,void 0,N.findSourceMapURL,"quoteDirectOrder");'
+            '(0,N.createServerReference)("'
+            + pay
+            + '",N.callServer,void 0,N.findSourceMapURL,"startDirectPayment")'
+        )
+        found = server_actions_from_js(js)
+        self.assertEqual(found["quoteDirectOrder"], quote)
+        self.assertEqual(found["startDirectPayment"], pay)
+
+    def test_stale_action_id_is_refreshed_and_retried_once(self):
+        fresh_quote = "a" * 40
+        fresh_pay = "b" * 40
+
+        class RefreshWeb:
+            def __init__(self) -> None:
+                self.posts: list[str] = []
+
+            def request(self, method, path, data=None, headers=None, **kw):
+                if method == "POST" and path == "/checkout":
+                    action = (headers or {}).get("Next-Action", "")
+                    self.posts.append(action)
+                    if action == ACTION_QUOTE:
+                        return FakeResponse(409, text="Server Action unavailable")
+                    if action == fresh_quote:
+                        return FakeResponse(200, text=rsc(ORDER))
+                    return FakeResponse(404, text="unexpected")
+                if path == "/checkout":
+                    return FakeResponse(
+                        200, text='<script src="/_next/static/chunks/a.js"></script>'
+                    )
+                if path == "/_next/static/chunks/a.js":
+                    return FakeResponse(
+                        200,
+                        text=(
+                            '(0,N.createServerReference)("'
+                            + fresh_quote
+                            + '",N.callServer,void 0,N.findSourceMapURL,'
+                            '"quoteDirectOrder");'
+                            '(0,N.createServerReference)("'
+                            + fresh_pay
+                            + '",N.callServer,void 0,N.findSourceMapURL,'
+                            '"startDirectPayment")'
+                        ),
+                    )
+                return FakeResponse(404, text="missing")
+
+        web = RefreshWeb()
+        booking = Booking(auth=FakeAuth(), http=FakeHttp(), web=web)
+        result = booking._action(ACTION_QUOTE, {"showId": "show-1"}, kind="quote")
+        self.assertTrue(result["ok"])
+        self.assertEqual(web.posts, [ACTION_QUOTE, fresh_quote])
+        self.assertEqual(booking._action_id("quote"), fresh_quote)
+        self.assertEqual(booking._action_id("pay"), fresh_pay)
 
 
 if __name__ == "__main__":
