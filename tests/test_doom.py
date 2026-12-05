@@ -409,6 +409,20 @@ class TestDiscovery(unittest.TestCase):
         self.assertEqual(finder._primary_hall_id(), "h2")
         self.assertEqual([item.id for item in finder.find()], ["show-h2"])
 
+    def test_fallback_hall_numbers_resolve_within_the_primary_venue(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h1",
+                hall_fallbacks=["2"],
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual(finder._resolve_hall_id("2"), "h2")
+        self.assertEqual(finder._ordered_hall_ids(), ["h1", "h2"])
+
 
 class TestBlockFilters(unittest.TestCase):
     def _show(self) -> Showtime:

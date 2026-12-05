@@ -369,7 +369,11 @@ class ShowFinder:
         return primary
 
     def _resolve_hall_id(self, token: str) -> str:
-        """Resolve a hall name or id to a hall id via the hall catalog."""
+        """Resolve a hall name, hall id, or hall number to a hall id.
+
+        Hall numbers (``1``-``9``) are accepted and resolved against the primary
+        venue's hall list, matching the interactive ``--setup``/``--halls`` pickers.
+        """
         key = (token or "").strip().lower()
         if not key:
             return ""
@@ -378,6 +382,14 @@ class ShowFinder:
             name = ((hall.get("name") or {}).get("en") or "").strip().lower()
             if key == (hall_id or "").lower() or key == name:
                 return hall_id
+        if key.isdigit():
+            venue_id = (self.cfg.venue_id or "").strip()
+            for hall_id, hall in halls.items():
+                if venue_id and hall.get("venueId") != venue_id:
+                    continue
+                name = ((hall.get("name") or {}).get("en") or "").strip().lower()
+                if name == f"hall {key}" or name.startswith(f"hall {key} "):
+                    return hall_id
         return ""
 
     def _ordered_hall_ids(self) -> list[str]:
