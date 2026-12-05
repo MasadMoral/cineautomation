@@ -70,6 +70,7 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 | --- | --- |
 | `/status` | Reply from the bot with live watcher state (movie, hold, seats, order). |
 | `/released` | Reply from the bot telling you whether the Doomsday show is released / a block is lockable. |
+| `/force` | Run a fresh buy attempt right now (release current hold, rescan, hold, send payment link). |
 | `/ok` | Stop re-locking; you finish payment in the browser. |
 
 ## How the watcher stays safe
@@ -79,6 +80,24 @@ python3 doom.py            # DOOM_WATCH=1 + DOOM_ARM=1 -> polls and buys when re
 - **2D only**, price cap (`DOOM_MAX_SEAT_PRICE`), no recliners by default.
 - **First day, first show**, with fallbacks if the hold fails.
 - **Lazy auth**: token dropped after a lost hold → back to anonymous polling.
+
+## Hall fallbacks
+
+The watcher is not locked to a single hall. Priority order:
+
+1. The primary hall (`DOOM_HALL` / `DOOM_HALL_ID`) — always tried first.
+2. Fallback halls from `DOOM_HALL_FALLBACKS` (comma-separated hall ids or
+   names, in priority order) — tried only when the primary hall has no
+   lockable block. Example: `DOOM_HALL_FALLBACKS=Hall 2,Hall 3`.
+
+Halls listed in `DOOM_HALL_FALLBACK_INFO` are scanned for awareness but never
+auto-bought (useful for other cities where you only want to *know* — e.g. a
+cinema far away that is not your target.
+
+```bash
+DOOM_HALL_FALLBACKS="Hall 2,Hall 3" python3 doom.py --dry-run --once
+DOOM_HALL_FALLBACK_INFO="Hall 9" python3 doom.py --dry-run --once
+```
 
 ## Notes
 

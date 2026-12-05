@@ -43,6 +43,18 @@ class TestCommands(unittest.TestCase):
             None,
         )
 
+    def test_force_command_is_recognized(self):
+        commands = {"/ok", "ok", "/status", "status", "/released", "released", "/force", "force"}
+        self.assertEqual(is_command(update("/force"), "12345", commands), "/force")
+        self.assertEqual(is_command(update("/FORCE@my_bot"), "12345", commands), "/force")
+        self.assertEqual(is_command(update("force"), "12345", commands), "force")
+        self.assertEqual(
+            is_command(update("/status"), "12345", commands), "/status"
+        )
+        self.assertEqual(
+            is_command(update("/released"), "12345", commands), "/released"
+        )
+
 
 class TestChunks(unittest.TestCase):
     def test_long_messages_are_split_below_the_limit(self):

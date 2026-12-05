@@ -25,7 +25,7 @@ import re
 import sys
 import time
 import webbrowser
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -146,6 +146,8 @@ class Config:
     venue_id: str = ""
     hall: str = ""
     hall_id: str = ""
+    hall_fallbacks: list[str] = field(default_factory=list)
+    hall_fallback_info: list[str] = field(default_factory=list)
     screen_format: str = "2D"
     max_seat_price: float = 800.0
     allow_recliner: bool = False
@@ -227,6 +229,16 @@ class Config:
             venue_id=_env("DOOM_VENUE_ID"),
             hall=_env("DOOM_HALL"),
             hall_id=_env("DOOM_HALL_ID"),
+            hall_fallbacks=[
+                item.strip()
+                for item in _env("DOOM_HALL_FALLBACKS").split(",")
+                if item.strip()
+            ],
+            hall_fallback_info=[
+                item.strip()
+                for item in _env("DOOM_HALL_FALLBACK_INFO").split(",")
+                if item.strip()
+            ],
             screen_format=normalize_format(_env("DOOM_FORMAT", default="2D"))
             or "2D",
             max_seat_price=max(0.0, _env_float("DOOM_MAX_SEAT_PRICE", 800.0)),
@@ -350,22 +362,68 @@ class ShowFinder:
             }
         return set()
 
-    def find(self) -> list[Showtime]:
-        raw = self.http.get_json("/inventory/api/shows")
-        self._ensure(raw)
-        movie_ids = self._movie_ids()
-        if (self.cfg.movie_slug or self.cfg.movie) and not movie_ids:
-            # The catalog does not list the movie yet; keep waiting rather than
-            # matching every show in the inventory.
-            return []
+    def _primary_hall_id(self) -> str:
+        primary = (self.cfg.hall_id or "").strip()
+        if not primary and (self.cfg.hall or "").strip():
+            primary = self._resolve_hall_id(self.cfg.hall) or ""
+        return primary
 
-        shows: list[Showtime] = []
+    def _resolve_hall_id(self, token: str) -> str:
+        """Resolve a hall name or id to a hall id via the hall catalog."""
+        key = (token or "").strip().lower()
+        if not key:
+            return ""
+        halls = self._halls or {}
+        for hall_id, hall in halls.items():
+            name = ((hall.get("name") or {}).get("en") or "").strip().lower()
+            if key == (hall_id or "").lower() or key == name:
+                return hall_id
+        return ""
+
+    def _ordered_hall_ids(self) -> list[str]:
+        """Primary hall first, then buy fallbacks in priority order.
+
+        Entries of ``DOOM_HALL_FALLBACKS`` are tried in the order written, so a
+        short list means ``DOOM_HALL_FALLBACKS=HALL_B,HALL_C`` tries B first and
+        only moves to C when B has no lockable block.  An empty result means "no
+        hall selected" and every hall stays eligible (legacy behaviour).
+        """
+        ordered: list[str] = []
+        primary = self._primary_hall_id()
+        if primary:
+            ordered.append(primary)
+        for token in self.cfg.hall_fallbacks:
+            hall_id = self._resolve_hall_id(token)
+            if hall_id and hall_id not in ordered:
+                ordered.append(hall_id)
+        return ordered
+
+    def _info_only_hall_ids(self) -> list[str]:
+        """Halls from ``DOOM_HALL_FALLBACK_INFO``: scan, but never auto-buy."""
+        out: list[str] = []
+        for token in self.cfg.hall_fallback_info:
+            hall_id = self._resolve_hall_id(token)
+            if hall_id and hall_id not in out:
+                out.append(hall_id)
+        return out
+
+    def _shows_for_hall(
+        self, raw: list[dict], movie_ids: set[str], hall_id: str, now: datetime
+    ) -> list[Showtime]:
+        """Showtimes for one candidate hall, honouring the .env selection."""
+        out: list[Showtime] = []
+        primary = self._primary_hall_id()
         for item in raw:
             if movie_ids and item.get("movieId") not in movie_ids:
                 continue
-            if self.cfg.venue_id and item.get("venueId") != self.cfg.venue_id:
+            if hall_id and item.get("hallId") != hall_id:
                 continue
-            if self.cfg.hall_id and item.get("hallId") != self.cfg.hall_id:
+            if (
+                hall_id
+                and hall_id == primary
+                and self.cfg.venue_id
+                and item.get("venueId") != self.cfg.venue_id
+            ):
                 continue
 
             screen_format = normalize_format(item.get("format"))
@@ -382,9 +440,7 @@ class ShowFinder:
                 continue
 
             try:
-                starts_at = datetime.fromisoformat(
-                    f"{item['date']}T{item['time']}"
-                )
+                starts_at = datetime.fromisoformat(f"{item['date']}T{item['time']}")
             except (KeyError, ValueError):
                 continue
             available = item.get("availableSeats") or 0
@@ -392,7 +448,7 @@ class ShowFinder:
             movie = (self._movies or {}).get(item.get("movieId"), {})
             venue = (self._venues or {}).get(item.get("venueId"), {})
             hall = (self._halls or {}).get(item.get("hallId"), {})
-            shows.append(
+            out.append(
                 Showtime(
                     id=item["id"],
                     movie=((movie.get("title") or {}).get("en") or ""),
@@ -409,17 +465,44 @@ class ShowFinder:
                     pricing=item.get("pricing"),
                 )
             )
-        return select_shows(shows, self.cfg)
+        return select_shows(
+            out,
+            self.cfg,
+            now=now,
+            venue=(self.cfg.venue if hall_id == primary else None),
+            hall=(self.cfg.hall if hall_id == primary else None),
+        )
+
+    def find(self) -> list[Showtime]:
+        raw = self.http.get_json("/inventory/api/shows")
+        self._ensure(raw)
+        movie_ids = self._movie_ids()
+        if (self.cfg.movie_slug or self.cfg.movie) and not movie_ids:
+            # The catalog does not list the movie yet; keep waiting rather than
+            # matching every show in the inventory.
+            return []
+
+        now = datetime.now()
+        shows: list[Showtime] = []
+        for hall_id in self._ordered_hall_ids():
+            # Hall priority: the primary hall (and its fallbacks) is scanned in
+            # the order configured, so priority 1 wins over priority 2/3/4.
+            shows.extend(self._shows_for_hall(raw, movie_ids, hall_id, now))
+        return shows
 
 
 def select_shows(
-    shows: list[Showtime], cfg: Config, now: datetime | None = None
+    shows: list[Showtime],
+    cfg: Config,
+    now: datetime | None = None,
+    venue: str | None = None,
+    hall: str | None = None,
 ) -> list[Showtime]:
     """Apply the .env selection.  Unbookable shows are kept on purpose:
     availability may open before the list endpoint says ``selling``."""
     moment = now or datetime.now()
-    venue = cfg.venue.lower()
-    hall = cfg.hall.lower()
+    venue = (venue if venue is not None else cfg.venue).lower()
+    hall = (hall if hall is not None else cfg.hall).lower()
     movie = cfg.movie.lower()
     out: list[Showtime] = []
 
@@ -967,7 +1050,7 @@ def _watch_hold(
         try:
             command = bot.wait_for(
                 max(0.1, wait),
-                {"/ok", "ok", "/status", "status", "/released", "released"},
+                {"/ok", "ok", "/status", "status", "/released", "released", "/force", "force"},
             )
         except TelegramError as exc:
             print(f"telegram: {exc}; retrying", flush=True)
@@ -994,6 +1077,14 @@ def _watch_hold(
             if command in ("/released", "released"):
                 _tg_send(bot, _released_text(cfg, finder))
                 print("telegram: /released received.", flush=True)
+            elif command in ("/force", "force"):
+                # /force: drop the current hold and immediately try a fresh buy.
+                _cancel_release(booking, reservation)
+                print(
+                    "telegram: /force received; releasing hold and re-attempting.",
+                    flush=True,
+                )
+                return None
             else:
                 # /status: answer with the watcher's current state.
                 _tg_send(bot, _watcher_status(cfg, hit))
@@ -1084,6 +1175,38 @@ def _sleep_interval(cfg: Config) -> float:
     return max(0.1, cfg.interval * random.uniform(1 - cfg.jitter, 1 + cfg.jitter))
 
 
+def _force_buy(
+    adapter: Adapter,
+    booking: FastBooking,
+    finder: ShowFinder | None,
+    cfg: Config,
+    bot: TelegramBot,
+    started: float,
+) -> int | None:
+    """Run one fresh buy attempt (Telegram ``/force`` command)."""
+    reporter = Reporter()
+    try:
+        hit = scan(adapter, booking, finder, cfg, reporter)
+    except Exception as exc:  # noqa: BLE001 - /force must not kill the watcher
+        reply = f"/force buy failed: {str(exc)[:200]}"
+        _tg_send(bot, reply)
+        print(f"telegram: {reply}", flush=True)
+        return None
+    if hit is None:
+        _tg_send(
+            bot,
+            f"/force: no {cfg.movie_slug or cfg.movie} seat block found right now; "
+            "still watching.",
+        )
+        print("telegram: /force buy found nothing.", flush=True)
+        return None
+    if hit.reservation is None:
+        _print_dry(hit, cfg)
+        _tg_send(bot, f"/force dry run: {hit.show} · {_seat_ids(hit.block.ids)}")
+        return None
+    return _watch_hold(hit, cfg, bot, started, finder)
+
+
 def watch_loop(
     adapter: Adapter,
     booking: FastBooking,
@@ -1150,7 +1273,7 @@ def watch_loop(
             try:
                 command = bot.wait_for(
                     max(0.1, _sleep_interval(cfg)),
-                    {"/ok", "ok", "/status", "status", "/released", "released"},
+                    {"/ok", "ok", "/status", "status", "/released", "released", "/force", "force"},
                 )
             except TelegramError as exc:
                 print(f"telegram: {exc}; retrying", flush=True)
@@ -1168,6 +1291,15 @@ def watch_loop(
                     reply = _released_text(cfg, finder)
                     _tg_send(bot, reply)
                     print("telegram: /released received.", flush=True)
+                elif command in ("/force", "force"):
+                    # User forced a fresh buy attempt; rescan and hold if possible.
+                    print(
+                        "telegram: /force received; running a fresh buy attempt.",
+                        flush=True,
+                    )
+                    result = _force_buy(adapter, booking, finder, cfg, bot, started)
+                    if result is not None:
+                        return result
                 else:
                     _tg_send(bot, _watcher_status(cfg, None))
                     print("telegram: /status received.", flush=True)

@@ -286,6 +286,129 @@ class TestDiscovery(unittest.TestCase):
         finder.warm()
         self.assertEqual(finder.find(), [])
 
+    class FallbackHttp:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def get_json(self, path: str, **kwargs):
+            self.calls.append(path)
+            if path == "/catalog/api/movies":
+                return [
+                    {
+                        "id": "m1",
+                        "slug": "avengers-doomsday",
+                        "title": {"en": "Avengers: Doomsday"},
+                    }
+                ]
+            if path == "/catalog/api/venues":
+                return [{"id": "v1", "name": {"en": "Centrepoint, Uttara"}}]
+            if path == "/catalog/api/halls":
+                return [
+                    {
+                        "id": "h1",
+                        "venueId": "v1",
+                        "name": {"en": "Hall 1"},
+                        "tier": "Premium",
+                        "capacity": 85,
+                    },
+                    {
+                        "id": "h2",
+                        "venueId": "v1",
+                        "name": {"en": "Hall 2"},
+                        "tier": "Standard",
+                        "capacity": 100,
+                    },
+                ]
+            if path == "/inventory/api/shows":
+                return [
+                    {
+                        "id": "show-h1",
+                        "movieId": "m1",
+                        "venueId": "v1",
+                        "hallId": "h1",
+                        "date": "2026-12-05",
+                        "time": "19:15",
+                        "format": "2D",
+                        "status": "selling",
+                        "availableSeats": 30,
+                        "priceRange": {"minPaisa": 55000, "maxPaisa": 65000},
+                        "pricing": [{"category": "premium", "price": 55000}],
+                    },
+                    {
+                        "id": "show-h2",
+                        "movieId": "m1",
+                        "venueId": "v1",
+                        "hallId": "h2",
+                        "date": "2026-12-05",
+                        "time": "20:45",
+                        "format": "2D",
+                        "status": "selling",
+                        "availableSeats": 30,
+                        "priceRange": {"minPaisa": 55000, "maxPaisa": 65000},
+                        "pricing": [{"category": "premium", "price": 55000}],
+                    },
+                ]
+            return {}
+
+    def _fallback_finder(self, cfg: doom.Config) -> doom.ShowFinder:
+        return doom.ShowFinder(
+            adapter=type("A", (), {"http": self.FallbackHttp()})(),
+            cfg=cfg,
+        )
+
+    def test_fallback_hall_is_scanned_when_primary_has_nothing(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h9",
+                hall_fallbacks=["h2"],
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual([item.id for item in finder.find()], ["show-h2"])
+
+    def test_primary_hall_wins_over_fallbacks(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h1",
+                hall_fallbacks=["h2"],
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual([item.id for item in finder.find()], ["show-h1", "show-h2"])
+
+    def test_info_only_fallbacks_are_scanned_but_not_bought(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall_id="h8",
+                hall_fallback_info=["h2"],
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual(finder.find(), [])
+        self.assertEqual(finder._info_only_hall_ids(), ["h2"])
+
+    def test_fallback_hall_names_resolve_to_hall_ids(self):
+        finder = self._fallback_finder(
+            doom.Config(
+                movie_slug="avengers-doomsday",
+                venue_id="v1",
+                hall="Hall 2",
+                screen_format="2D",
+            )
+        )
+        finder.warm()
+        self.assertEqual(finder._primary_hall_id(), "h2")
+        self.assertEqual([item.id for item in finder.find()], ["show-h2"])
+
 
 class TestBlockFilters(unittest.TestCase):
     def _show(self) -> Showtime:
