@@ -20,8 +20,10 @@ import argparse
 import getpass
 import json
 import os
+import platform
 import random
 import re
+import subprocess
 import sys
 import time
 import webbrowser
@@ -40,11 +42,15 @@ from cine.envfile import read_env, remove_keys, set_values  # noqa: E402
 from cine.models import SeatKind, SeatMap  # noqa: E402
 from cine.notify import notify  # noqa: E402
 from cine.ranking import RankingConfig, SeatBlock, pick_best_blocks  # noqa: E402
-from cine.telegram import TelegramBot, TelegramError  # noqa: E402
+from cine.telegram import Message, TelegramBot, TelegramError  # noqa: E402
+from cine.tgusers import UserStore, normalize_id  # noqa: E402
 
 WEB = "https://starcineplex.com"
 DEFAULT_ORG = "0ab00001-0000-0000-0000-000000000001"
+VERSION = "1.0"
 HALLS_FILE = REPO / "doom_halls.json"
+TG_USERS_FILE = REPO / "tg_users.json"
+TG_OFFSET_FILE = REPO / ".tg_offset"
 _SHOW_ID_RE = re.compile(r"/shows/([0-9a-fA-F-]{36})")
 _MOVIE_SLUG_RE = re.compile(r"/movies/([a-z0-9][a-z0-9-]*)", re.IGNORECASE)
 DEFAULT_MOVIE_SLUG = "avengers-doomsday"
@@ -72,6 +78,14 @@ def format_price(paisa: int | float | None) -> str:
     if paisa is None:
         return ""
     return f"৳{paisa / 100:,.0f}"
+
+
+DHAKA_TZ = timezone(timedelta(hours=6))
+
+
+def _dhaka_now() -> datetime:
+    """Current Bangladesh time, kept naive to match Star's show timestamps."""
+    return datetime.now(DHAKA_TZ).replace(tzinfo=None)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +190,7 @@ class Config:
     watch: bool = False
     tg_token: str = ""
     tg_chat: str = ""
+    tg_owner: str = ""
     tg_resend: float = 60.0
     tg_poll: float = 2.0
     tg_start: bool = True
@@ -183,6 +198,8 @@ class Config:
     extend_before: float = 45.0
     status_poll: float = 30.0
     jitter: float = 0.2
+    # Runtime-only: set by /pause or /cancel, never read from .env.
+    paused: bool = False
 
     @property
     def pinned(self) -> bool:
@@ -272,6 +289,10 @@ class Config:
             watch=_env_bool("DOOM_WATCH", False),
             tg_token=_env("DOOM_TG_TOKEN", "TELEGRAM_BOT_TOKEN"),
             tg_chat=_env("DOOM_TG_CHAT_ID", "TELEGRAM_CHAT_ID"),
+            tg_owner=(
+                _env("DOOM_TG_OWNER")
+                or _env("DOOM_TG_CHAT_ID", "TELEGRAM_CHAT_ID")
+            ),
             tg_resend=max(5.0, _env_float("DOOM_TG_RESEND", 60.0)),
             tg_poll=max(0.5, _env_float("DOOM_TG_POLL", 2.0)),
             tg_start=_env_bool("DOOM_TG_START", True),
@@ -565,7 +586,7 @@ class ShowFinder:
             # matching every show in the inventory.
             return []
 
-        now = datetime.now()
+        now = _dhaka_now()
         shows: list[tuple[Showtime, int]] = []
         for rank, hall_id in enumerate(self._ordered_hall_ids()):
             for show in self._shows_for_hall(raw, movie_ids, hall_id, now):
@@ -588,7 +609,7 @@ def select_shows(
 ) -> list[Showtime]:
     """Apply the .env selection.  Unbookable shows are kept on purpose:
     availability may open before the list endpoint says ``selling``."""
-    moment = now or datetime.now()
+    moment = now or _dhaka_now()
     venue = (venue if venue is not None else cfg.venue).lower()
     hall = (hall if hall is not None else cfg.hall).lower()
     movie = cfg.movie.lower()
@@ -617,7 +638,7 @@ def select_shows(
 
 def showtime_from_config(cfg: Config) -> Showtime:
     """The direct path: no catalog request, just the show id from .env."""
-    when = datetime.now()
+    when = _dhaka_now()
     text = cfg.show_date
     if cfg.show_date:
         if cfg.show_time:
@@ -889,7 +910,7 @@ def scan(
                 )
             continue
 
-        if not cfg.arm:
+        if not cfg.arm or cfg.paused:
             return Hit(show, blocks[0])
 
         # This is the first account call in the whole run.  Public availability
@@ -951,15 +972,34 @@ def _payment_text(
     return "\n".join(lines)
 
 
-def _tg_send(bot: TelegramBot | None, text: str) -> bool:
+def _tg_send(bot: TelegramBot | None, text: str, chat_id: str | None = None) -> bool:
     if bot is None:
         return False
     try:
-        bot.send(text)
+        bot.send(text, chat_id=chat_id)
         return True
     except TelegramError as exc:
         print(f"telegram: {exc} (the link is still printed locally)", flush=True)
         return False
+
+
+def _tg_targets(cfg: Config, users: UserStore | None) -> list[str]:
+    """Owner first, then every authorised user, without duplicates."""
+    targets = [str(cfg.tg_chat or cfg.tg_owner or "")]
+    for user in (users.users() if users is not None else []):
+        if user not in targets:
+            targets.append(user)
+    return [item for item in targets if item]
+
+
+def _tg_broadcast(
+    bot: TelegramBot | None, cfg: Config, users: UserStore | None, text: str
+) -> None:
+    """Send a hold/payment notice to the owner and everyone they added."""
+    if bot is None:
+        return
+    for chat_id in _tg_targets(cfg, users):
+        _tg_send(bot, text, chat_id=chat_id)
 
 
 def _watcher_status(
@@ -973,6 +1013,7 @@ def _watcher_status(
         f"format: {cfg.screen_format} · max ৳{cfg.max_seat_price:,.0f}/seat · "
         f"recliners {'allowed' if cfg.allow_recliner else 'off'}",
         f"armed: {'yes' if cfg.arm else 'no'}",
+        f"paused: {'yes' if cfg.paused else 'no'}",
         f"seats: {cfg.quantity}",
         f"state: {'holding' if hit is not None and hit.reservation is not None else 'waiting'}",
     ]
@@ -998,6 +1039,297 @@ def _released_text(cfg: Config, finder: ShowFinder | None) -> str:
     if found:
         return f"RELEASED — {found[0]}"
     return f"{cfg.movie or cfg.movie_slug} not released yet; still waiting."
+
+
+# ---------------------------------------------------------------------------
+# Telegram commands
+# ---------------------------------------------------------------------------
+def _help_text(is_owner: bool) -> str:
+    lines = [
+        "CINE-DOOM BOT",
+        "",
+        "/status — watcher state and current hold",
+        "/link — resend the payment link",
+        "/seats — seats and order of the current hold",
+        "/released — check whether showtimes are published",
+        "/force — drop the hold and try to buy again now",
+        "/ok — I already paid; stop the reminders",
+        "/whoami — your Telegram id and role",
+        "/ping — liveness check",
+        "/version — build and runtime info",
+        "/config — current .env selection",
+        "/help — this list",
+    ]
+    if is_owner:
+        lines += [
+            "",
+            "OWNER COMMANDS",
+            "/add <id> [id...] — authorise users",
+            "/remove <id> — revoke a user",
+            "/users — list authorised users",
+            "/pause — stop buying, keep the current hold",
+            "/resume — resume buying",
+            "/arm — enable buying",
+            "/disarm — disable buying, keep the current hold",
+            "/cancel — release the hold and pause",
+            "/stop — release the hold and exit the watcher",
+            "/reboot — restart and reload .env",
+        ]
+    lines += [
+        "",
+        "Users can find their id with /whoami and send it to the owner.",
+    ]
+    return "\n".join(lines)
+
+
+def _git_rev() -> str:
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _version_text(cfg: Config) -> str:
+    return "\n".join(
+        [
+            f"cine-doom {VERSION}",
+            f"rev: {_git_rev() or 'unknown'}",
+            f"python: {platform.python_version()}",
+            f"host: {platform.node()}",
+            f"movie: {cfg.movie or cfg.movie_slug}",
+        ]
+    )
+
+
+def _config_text(cfg: Config) -> str:
+    price = (
+        f"৳{cfg.max_seat_price:,.0f}/seat" if cfg.max_seat_price > 0 else "none"
+    )
+    users_line = ""
+    if cfg.tg_owner:
+        users_line = f"owner: {cfg.tg_owner}"
+    return "\n".join(
+        [
+            "CONFIG",
+            f"movie: {cfg.movie or cfg.movie_slug}",
+            f"slug: {cfg.movie_slug}",
+            f"url: {cfg.movie_url}",
+            f"target: {cfg.target}",
+            f"format: {cfg.screen_format}",
+            f"quantity: {cfg.quantity}",
+            f"price cap: {price}",
+            f"recliners: {'allowed' if cfg.allow_recliner else 'no'}",
+            f"ideal row: {cfg.ideal_row_ratio:.2f}",
+            f"top blocks: {cfg.top}",
+            f"uniform seats: {'yes' if cfg.uniform_kind else 'no'}",
+            f"watch: {'yes' if cfg.watch else 'no'}",
+            f"arm: {'yes' if cfg.arm else 'no'}",
+            f"paused: {'yes' if cfg.paused else 'no'}",
+            f"interval: {cfg.interval:g}s",
+            f"tg resend: {cfg.tg_resend:g}s",
+            f"cookies: {cfg.cookies or '(default)'}",
+            users_line,
+        ]
+    ).strip()
+
+
+def _handle_command(
+    message: Message,
+    cfg: Config,
+    bot: TelegramBot,
+    users: UserStore,
+    hit: Hit | None = None,
+    finder: ShowFinder | None = None,
+) -> str | None:
+    """Handle one Telegram message.
+
+    Returns an action token for the caller when something must be released or
+    the process must change state: ``ok``, ``force``, ``cancel``, ``stop`` or
+    ``reboot``.  Everything else is answered here and returns ``None``.
+    """
+    sender = message.user_id or message.chat_id
+    chat_id = message.chat_id
+
+    def say(text: str) -> None:
+        _tg_send(bot, text, chat_id=chat_id)
+
+    if not users.allows(sender):
+        say(
+            "Not authorised.\n"
+            f"Your id: {sender or 'unknown'}\n"
+            f"Ask the owner to run /add {sender or '<id>'}."
+        )
+        print(f"telegram: ignored command from unauthorised {sender}", flush=True)
+        return None
+
+    owner = users.is_owner(sender)
+    command = message.command
+    if not command.startswith("/"):
+        command = f"/{command}"
+    args = message.args
+
+    owner_only = {
+        "/add",
+        "/remove",
+        "/users",
+        "/pause",
+        "/resume",
+        "/arm",
+        "/disarm",
+        "/cancel",
+        "/stop",
+        "/reboot",
+    }
+    if command in owner_only and not owner:
+        say(f"{command} is owner-only.")
+        return None
+
+    if command in ("/start", "/help"):
+        say(_help_text(owner))
+    elif command == "/status":
+        say(_watcher_status(cfg, hit, finder))
+    elif command == "/link":
+        if hit is not None and hit.reservation is not None:
+            say(
+                _payment_text(
+                    hit, hit.reservation, "CURRENT HOLD", hint=False
+                )
+            )
+        else:
+            say("Nothing is held right now.")
+    elif command == "/seats":
+        if hit is not None and hit.reservation is not None:
+            reservation = hit.reservation
+            say(
+                "\n".join(
+                    [
+                        f"show: {hit.show}",
+                        f"seats: {_seat_ids(reservation.seats)}",
+                        f"order: {reservation.order_id}",
+                        f"total: {reservation.total or '-'}",
+                        f"hold: until {_clock(reservation.expires_at)}"
+                        if reservation.expires_at
+                        else "hold: unknown",
+                    ]
+                )
+            )
+        else:
+            say("Nothing is held right now.")
+    elif command == "/released":
+        say(_released_text(cfg, finder))
+    elif command == "/ping":
+        say(f"pong · {_dhaka_now():%Y-%m-%d %H:%M:%S} (Dhaka)")
+    elif command == "/whoami":
+        role = "owner" if owner else "authorised user"
+        say(f"id: {sender}\nrole: {role}\nchat: {chat_id}")
+    elif command == "/version":
+        say(_version_text(cfg))
+    elif command == "/config":
+        say(_config_text(cfg))
+    elif command == "/users":
+        listing = "\n".join(f"- {user}" for user in users.users()) or "(none)"
+        say(f"owner: {users.owner or '-'}\nauthorised users:\n{listing}")
+    elif command == "/add":
+        if not args:
+            say("usage: /add <telegram user id> [more ids]")
+            return None
+        added: list[str] = []
+        skipped: list[str] = []
+        for raw in args:
+            candidate = normalize_id(raw)
+            if not candidate:
+                skipped.append(f"{raw} (not an id)")
+            elif candidate == users.owner:
+                skipped.append(f"{raw} (owner)")
+            elif users.add(candidate):
+                added.append(candidate)
+            else:
+                skipped.append(f"{raw} (already added)")
+        lines = []
+        if added:
+            lines.append("added: " + ", ".join(added))
+        if skipped:
+            lines.append("skipped: " + ", ".join(skipped))
+        say("\n".join(lines) or "nothing to do")
+    elif command == "/remove":
+        if not args:
+            say("usage: /remove <telegram user id>")
+            return None
+        removed = [raw for raw in args if users.remove(raw)]
+        say("removed: " + ", ".join(removed) if removed else "no matching user")
+    elif command == "/pause":
+        cfg.paused = True
+        say("Paused: no new seats will be bought. Current hold (if any) stays.")
+    elif command == "/resume":
+        cfg.paused = False
+        say("Resumed: buying is enabled again.")
+    elif command == "/arm":
+        cfg.arm = True
+        cfg.paused = False
+        say("Armed: a lockable block will be held.")
+    elif command == "/disarm":
+        cfg.arm = False
+        say("Disarmed: no new seats will be bought. Current hold (if any) stays.")
+    elif command == "/force":
+        say("Forcing a fresh buy attempt now...")
+        return "force"
+    elif command == "/ok":
+        return "ok"
+    elif command == "/cancel":
+        cfg.paused = True
+        say("Releasing the hold and pausing.")
+        return "cancel"
+    elif command == "/stop":
+        say("Stopping the watcher.")
+        return "stop"
+    elif command == "/reboot":
+        say(f"Rebooting (was pid {os.getpid()}); .env will be reloaded.")
+        return "reboot"
+    else:
+        say(f"Unknown command {command}. Send /help.")
+    return None
+
+
+def _clean_env(environ: dict[str, str] | None = None) -> dict[str, str]:
+    """Drop the bot's own variables so a re-exec rereads ``.env``."""
+    source = os.environ if environ is None else environ
+    return {
+        key: value
+        for key, value in source.items()
+        if not (
+            key.startswith("DOOM_")
+            or key.startswith("CINE_")
+            or key.startswith("TELEGRAM_")
+        )
+    }
+
+
+def _reboot(bot: TelegramBot | None = None) -> None:
+    """Re-exec this script so ``.env`` is read again.
+
+    ``load_dotenv`` only fills variables that are missing, so the current
+    ``DOOM_*``/``CINE_*`` values must be removed from the environment first or
+    the new process would inherit the old config.
+    """
+    if bot is not None:
+        try:
+            bot.save_offset()
+        except Exception:  # noqa: BLE001 - best effort before exec
+            pass
+    env = _clean_env()
+    argv = [sys.executable, str(REPO / "doom.py"), *sys.argv[1:]]
+    print("reboot: re-exec with .env reloaded", flush=True)
+    try:
+        os.execve(sys.executable, argv, env)
+    except OSError as exc:
+        _tg_send(bot, f"Reboot failed: {exc}")
+        print(f"reboot failed: {exc}", flush=True)
 
 
 def _print_hold(hit: Hit, reservation: Reservation, elapsed: float | None = None) -> None:
@@ -1110,7 +1442,13 @@ def _cancel_release(booking: FastBooking, reservation: Reservation) -> None:
 
 
 def _watch_hold(
-    hit: Hit, cfg: Config, bot: TelegramBot, started: float, finder: ShowFinder | None = None
+    hit: Hit,
+    cfg: Config,
+    bot: TelegramBot,
+    started: float,
+    finder: ShowFinder | None = None,
+    commands_ready: bool = True,
+    users: UserStore | None = None,
 ) -> int | None:
     """Keep the seats locked and resend the link until /ok.
 
@@ -1120,14 +1458,14 @@ def _watch_hold(
     booking = hit.booking
     reservation = hit.reservation
     assert booking is not None and reservation is not None
+    if users is None:
+        users = UserStore(TG_USERS_FILE, owner=cfg.tg_owner or cfg.tg_chat)
 
     _print_hold(hit, reservation, time.monotonic() - started)
-    _tg_send(
-        bot,
-        _payment_text(
-            hit, reservation, f"{hit.show.movie or cfg.movie or 'MOVIE'} — SEATS HELD"
-        ),
+    hold_text = _payment_text(
+        hit, reservation, f"{hit.show.movie or cfg.movie or 'MOVIE'} — SEATS HELD"
     )
+    _tg_broadcast(bot, cfg, users, hold_text)
     notify(
         f"{hit.show.movie or cfg.movie or 'Movie'} seats held",
         f"{_seat_ids(reservation.seats)} · {reservation.total or ''}\n"
@@ -1164,20 +1502,33 @@ def _watch_hold(
             max(0.0, next_extend - now),
             max(0.0, next_status - now),
         )
-        try:
-            command = bot.wait_for(
-                max(0.1, wait),
-                {"/ok", "ok", "/status", "status", "/released", "released", "/force", "force"},
-            )
-        except TelegramError as exc:
-            print(f"telegram: {exc}; retrying", flush=True)
-            time.sleep(1)
-            command = None
+        if not commands_ready:
+            # A failed startup drain may still have old /ok or /force commands
+            # queued; discard them before reading anything while holding.
+            try:
+                bot.drain()
+                commands_ready = True
+            except TelegramError as exc:
+                print(f"telegram: {exc}; retrying drain", flush=True)
+                time.sleep(1)
+        message = None
+        if commands_ready:
+            try:
+                message = bot.next_message(max(0.1, wait))
+            except TelegramError as exc:
+                print(f"telegram: {exc}; retrying", flush=True)
+                time.sleep(1)
+                message = None
 
-        if command is not None:
-            if command in ("/ok", "ok"):
-                _tg_send(
+        if message is not None:
+            action = _handle_command(
+                message, cfg, bot, users, hit=hit, finder=finder
+            )
+            if action == "ok":
+                _tg_broadcast(
                     bot,
+                    cfg,
+                    users,
                     _payment_text(
                         hit,
                         reservation,
@@ -1191,21 +1542,27 @@ def _watch_hold(
                         booking, reservation, cfg.pay_wait, cfg.pay_poll, bot, hit.show
                     )
                 return 0
-            if command in ("/released", "released"):
-                _tg_send(bot, _released_text(cfg, finder))
-                print("telegram: /released received.", flush=True)
-            elif command in ("/force", "force"):
-                # /force: drop the current hold and immediately try a fresh buy.
+            if action == "force":
+                # Drop the current hold and immediately try a fresh buy.
                 _cancel_release(booking, reservation)
                 print(
                     "telegram: /force received; releasing hold and re-attempting.",
                     flush=True,
                 )
                 return None
-            else:
-                # /status: answer with the watcher's current state.
-                _tg_send(bot, _watcher_status(cfg, hit, finder))
-                print("telegram: /status received.", flush=True)
+            if action == "cancel":
+                _cancel_release(booking, reservation)
+                print("telegram: /cancel received; released and paused.", flush=True)
+                return None
+            if action == "stop":
+                _cancel_release(booking, reservation)
+                print("telegram: /stop received; released and exiting.", flush=True)
+                return 0
+            if action == "reboot":
+                _cancel_release(booking, reservation)
+                print("telegram: /reboot received; released and restarting.", flush=True)
+                _reboot(bot)
+                return 0
 
         now = time.monotonic()
         if now >= next_status:
@@ -1214,8 +1571,10 @@ def _watch_hold(
             except Exception:  # noqa: BLE001 - keep the last known status
                 updated = reservation
             if updated.status == "paid":
-                _tg_send(
+                _tg_broadcast(
                     bot,
+                    cfg,
+                    users,
                     f"PAID — ticket confirmed.\n{hit.show}\n"
                     f"Seats: {_seat_ids(updated.seats)}",
                 )
@@ -1282,7 +1641,7 @@ def _start_text(cfg: Config) -> str:
         "I poll only public availability while watching; I sign in only when "
         "a matching show has a lockable block.\n"
         "When I lock seats I will send the payment link here. "
-        "Reply /ok to stop the hold reminders."
+        "Reply /ok to stop the hold reminders. Send /help for commands."
     )
 
 
@@ -1299,8 +1658,13 @@ def _force_buy(
     cfg: Config,
     bot: TelegramBot,
     started: float,
+    users: UserStore | None = None,
 ) -> int | None:
     """Run one fresh buy attempt (Telegram ``/force`` command)."""
+    if not cfg.arm or cfg.paused:
+        _tg_send(bot, "/force ignored: buying is off. Send /arm or /resume first.")
+        print("telegram: /force ignored; not armed or paused.", flush=True)
+        return None
     reporter = Reporter()
     try:
         hit = scan(adapter, booking, finder, cfg, reporter)
@@ -1321,7 +1685,7 @@ def _force_buy(
         _print_dry(hit, cfg)
         _tg_send(bot, f"/force dry run: {hit.show} · {_seat_ids(hit.block.ids)}")
         return None
-    return _watch_hold(hit, cfg, bot, started, finder)
+    return _watch_hold(hit, cfg, bot, started, finder, users=users)
 
 
 def watch_loop(
@@ -1330,13 +1694,24 @@ def watch_loop(
     finder: ShowFinder | None,
     cfg: Config,
     bot: TelegramBot,
+    users: UserStore | None = None,
 ) -> int:
     started = time.monotonic()
     deadline = started + cfg.max_wait if cfg.max_wait > 0 else None
     reporter = Reporter()
     attempt = 0
+    if users is None:
+        users = UserStore(TG_USERS_FILE, owner=cfg.tg_owner or cfg.tg_chat)
 
-    bot.drain()
+    drained = False
+    try:
+        bot.drain()
+        drained = True
+    except TelegramError as exc:
+        print(
+            f"telegram: drain failed ({exc}); will retry before reading commands",
+            flush=True,
+        )
     if cfg.tg_start:
         _tg_send(bot, _start_text(cfg))
 
@@ -1361,7 +1736,9 @@ def watch_loop(
             hit = None
 
         if hit is not None and hit.reservation is not None:
-            result = _watch_hold(hit, cfg, bot, started, finder)
+            result = _watch_hold(
+                hit, cfg, bot, started, finder, commands_ready=drained, users=users
+            )
             if result is not None:
                 return result
             # The hold was lost.  Drop the token and go back to anonymous
@@ -1371,12 +1748,13 @@ def watch_loop(
             continue
 
         if hit is not None:
-            if not cfg.arm:
-                # The watcher is running but not armed: keep polling quietly for
+            if not cfg.arm or cfg.paused:
+                # The watcher is running but not buying: keep polling quietly for
                 # a lockable block instead of exiting.
+                why = "paused" if cfg.paused else "arm to buy"
                 reporter.say(
                     f"dry run candidate: {hit.show} · {_seat_ids(hit.block.ids)} "
-                    "· arm to buy"
+                    f"· {why}"
                 )
                 time.sleep(_sleep_interval(cfg))
                 continue
@@ -1387,39 +1765,52 @@ def watch_loop(
             # While waiting for a lockable block, keep listening on Telegram for
             # /status (or /ok) so the user can check liveness or stop the watcher.
             # Telegram rate-limits getUpdates; back off instead of dying.
-            try:
-                command = bot.wait_for(
-                    max(0.1, _sleep_interval(cfg)),
-                    {"/ok", "ok", "/status", "status", "/released", "released", "/force", "force"},
+            if not drained:
+                # The startup drain failed, so queued /ok or /force commands
+                # may still be waiting.  Discard them before listening again.
+                try:
+                    bot.drain()
+                    drained = True
+                except TelegramError as exc:
+                    print(f"telegram: {exc}; retrying drain", flush=True)
+                    time.sleep(min(30.0, max(5.0, cfg.tg_poll * 5)))
+            message = None
+            if drained:
+                try:
+                    message = bot.next_message(max(0.1, _sleep_interval(cfg)))
+                except TelegramError as exc:
+                    print(f"telegram: {exc}; retrying", flush=True)
+                    time.sleep(min(30.0, max(5.0, cfg.tg_poll * 5)))
+                    message = None
+            if message is not None:
+                action = _handle_command(
+                    message, cfg, bot, users, hit=None, finder=finder
                 )
-            except TelegramError as exc:
-                print(f"telegram: {exc}; retrying", flush=True)
-                time.sleep(min(30.0, max(5.0, cfg.tg_poll * 5)))
-                command = None
-            if command is not None:
-                if command in ("/ok", "ok"):
+                if action == "ok":
                     _tg_send(
                         bot,
                         "Stop requested via /ok; nothing is being held right now.",
+                        chat_id=message.chat_id,
                     )
                     print("telegram: /ok received while waiting.", flush=True)
-                elif command in ("/released", "released"):
-                    # Liveness + release check straight from the watcher loop.
-                    reply = _released_text(cfg, finder)
-                    _tg_send(bot, reply)
-                    print("telegram: /released received.", flush=True)
-                elif command in ("/force", "force"):
+                elif action == "force":
                     # User forced a fresh buy attempt; rescan and hold if possible.
                     print(
                         "telegram: /force received; running a fresh buy attempt.",
                         flush=True,
                     )
-                    result = _force_buy(adapter, booking, finder, cfg, bot, started)
+                    result = _force_buy(
+                        adapter, booking, finder, cfg, bot, started, users=users
+                    )
                     if result is not None:
                         return result
-                else:
-                    _tg_send(bot, _watcher_status(cfg, None, finder))
-                    print("telegram: /status received.", flush=True)
+                elif action == "stop":
+                    print("telegram: /stop received while waiting.", flush=True)
+                    return 0
+                elif action == "reboot":
+                    print("telegram: /reboot received while waiting.", flush=True)
+                    _reboot(bot)
+                    return 0
 
         if deadline is not None and time.monotonic() >= deadline:
             _tg_send(bot, f"Timed out waiting for {cfg.movie or cfg.movie_slug} seats.")
@@ -1684,7 +2075,9 @@ def _make_bot(cfg: Config) -> TelegramBot | None:
     if not (cfg.tg_token and cfg.tg_chat):
         return None
     try:
-        return TelegramBot(cfg.tg_token, cfg.tg_chat)
+        return TelegramBot(
+            cfg.tg_token, cfg.tg_chat, offset_path=TG_OFFSET_FILE
+        )
     except ValueError as exc:
         print(f"telegram config error: {exc}")
         return None

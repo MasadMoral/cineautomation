@@ -1,0 +1,22 @@
+start - Show the command list
+help - Show the command list
+status - Watcher state and current hold
+link - Resend the payment link
+seats - Current hold's seats and order
+released - Check whether showtimes are published
+force - Release and try to buy again now
+ok - I paid; stop the reminders
+whoami - Show your Telegram id and role
+ping - Liveness check
+version - Build and runtime info
+config - Current .env selection
+add - Owner: authorise a user id
+remove - Owner: revoke a user id
+users - Owner: list authorised users
+pause - Owner: stop buying, keep the hold
+resume - Owner: resume buying
+arm - Owner: enable buying
+disarm - Owner: disable buying
+cancel - Owner: release the hold and pause
+stop - Owner: release and exit the watcher
+reboot - Owner: restart and reload .env

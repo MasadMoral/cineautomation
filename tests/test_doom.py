@@ -14,6 +14,7 @@ from cine.adapters.base import Showtime
 from cine.booking import Reservation
 from cine.models import Seat, SeatKind
 from cine.ranking import SeatBlock
+from cine.tgusers import UserStore
 
 
 DOOM = "Avengers: Doomsday"
@@ -179,20 +180,46 @@ class TestSelection(unittest.TestCase):
         cfg = doom.Config(movie_slug="avengers-doomsday", screen_format="2D")
         doomsday = show("doom")
         hunger = show("hunger", movie="Hunger Games")
+        now = datetime(2026, 12, 4, 12, 0)
         self.assertEqual(
-            [item.id for item in doom.select_shows([doomsday], cfg)],
+            [item.id for item in doom.select_shows([doomsday], cfg, now=now)],
             ["doom"],
         )
         title_only = doom.Config(movie="Hunger Games", movie_slug="", screen_format="2D")
         self.assertEqual(
-            [item.id for item in doom.select_shows([hunger], title_only)], ["hunger"]
+            [
+                item.id
+                for item in doom.select_shows([hunger], title_only, now=now)
+            ],
+            ["hunger"],
         )
-        self.assertEqual(
-            doom.select_shows([doomsday], title_only), []
-        )
+        self.assertEqual(doom.select_shows([doomsday], title_only, now=now), [])
+
+    def test_default_now_is_bangladesh_time(self):
+        expected = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=6)
+        actual = doom._dhaka_now()
+        self.assertIsNone(actual.tzinfo)
+        self.assertLess(abs((actual - expected).total_seconds()), 5)
+
+    def test_select_shows_uses_dhaka_now_when_none_is_given(self):
+        shows = [
+            show("past", when=datetime(2026, 12, 4, 23, 50)),
+            show("future", when=datetime(2026, 12, 5, 0, 30)),
+        ]
+        cfg = doom.Config(movie=DOOM, movie_slug="", screen_format="2D")
+        with patch("doom._dhaka_now", return_value=datetime(2026, 12, 5, 0, 5)):
+            selected = doom.select_shows(shows, cfg)
+        self.assertEqual([item.id for item in selected], ["future"])
 
 
 class TestDiscovery(unittest.TestCase):
+    def setUp(self):
+        patcher = patch(
+            "doom._dhaka_now", return_value=datetime(2026, 12, 4, 12, 0)
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     class FakeCatalogHttp:
         def __init__(self) -> None:
             self.calls: list[str] = []
@@ -366,8 +393,8 @@ class TestDiscovery(unittest.TestCase):
                     },
                 ]
             if path == "/inventory/api/shows":
-                later = (datetime.now() + timedelta(days=2)).date().isoformat()
-                sooner = (datetime.now() + timedelta(days=1)).date().isoformat()
+                later = "2026-12-06"
+                sooner = "2026-12-05"
                 return [
                     {
                         "id": "show-h1",
@@ -703,6 +730,178 @@ class TestAnonymousWatch(unittest.TestCase):
 
         text = doom._released_text(doom.Config(), Boom())
         self.assertIn("failed", text)
+
+
+class TestWatchLoopDrain(unittest.TestCase):
+    class StaleCommandBot:
+        """Simulates old queued commands surviving a failed startup drain."""
+
+        def __init__(self) -> None:
+            self.queue = ["/force"]
+            self.drain_calls = 0
+            self.wait_calls = 0
+            self.sent: list[str] = []
+
+        def drain(self) -> None:
+            self.drain_calls += 1
+            if self.drain_calls == 1:
+                raise doom.TelegramError("getUpdates: network error")
+            self.queue.clear()
+
+        def next_message(self, timeout):
+            self.wait_calls += 1
+            if not self.queue:
+                return None
+            return doom.Message(
+                command=self.queue.pop(0),
+                args=[],
+                text="",
+                chat_id="12345",
+                user_id="12345",
+            )
+
+        def send(self, text: str, chat_id: str | None = None) -> None:
+            self.sent.append(text)
+
+    def test_drain_failure_keeps_running_and_discards_stale_commands(self):
+        bot = self.StaleCommandBot()
+        cfg = doom.Config(max_wait=0.05, tg_start=False, jitter=0)
+        with patch("doom._force_buy") as force_buy, patch("doom.time.sleep"):
+            result = doom.watch_loop(None, None, None, cfg, bot)
+        self.assertEqual(result, 1)  # timed out; the watcher did not crash
+        force_buy.assert_not_called()
+        self.assertGreaterEqual(bot.drain_calls, 2)
+        self.assertGreaterEqual(bot.wait_calls, 1)
+        self.assertEqual(bot.queue, [])
+
+
+class TestTelegramCommands(unittest.TestCase):
+    class FakeBot:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str | None, str]] = []
+            self.saved = 0
+
+        def send(self, text: str, chat_id: str | None = None) -> None:
+            self.sent.append((chat_id, text))
+
+        def save_offset(self) -> None:
+            self.saved += 1
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = UserStore(
+            Path(self.tmp.name) / "tg_users.json", owner="1"
+        )
+        self.bot = self.FakeBot()
+        self.cfg = doom.Config(tg_chat="1", tg_owner="1", arm=True)
+
+    def message(self, user_id: str, text: str) -> doom.Message:
+        parts = text.split()
+        return doom.Message(
+            command=parts[0].split("@", 1)[0].lower(),
+            args=parts[1:],
+            text=text,
+            chat_id=user_id,
+            user_id=user_id,
+        )
+
+    def handle(self, user_id: str, text: str, **kwargs):
+        return doom._handle_command(
+            self.message(user_id, text),
+            self.cfg,
+            self.bot,
+            self.store,
+            **kwargs,
+        )
+
+    def last_reply(self) -> str:
+        return self.bot.sent[-1][1]
+
+    def test_unauthorised_user_is_told_their_id(self):
+        action = self.handle("999", "/status")
+        self.assertIsNone(action)
+        self.assertIn("Not authorised", self.last_reply())
+        self.assertIn("999", self.last_reply())
+        self.assertIn("/add 999", self.last_reply())
+
+    def test_owner_can_add_and_remove_users(self):
+        self.assertIsNone(self.handle("1", "/add 222"))
+        self.assertIn("added: 222", self.last_reply())
+        self.assertTrue(self.store.allows("222"))
+        self.handle("222", "/whoami")
+        self.assertIn("id: 222", self.last_reply())
+        self.assertIn("authorised user", self.last_reply())
+        self.handle("1", "/remove 222")
+        self.assertFalse(self.store.allows("222"))
+
+    def test_added_user_cannot_add_others_or_stop(self):
+        self.store.add("222")
+        self.handle("222", "/add 333")
+        self.assertIn("owner-only", self.last_reply())
+        self.assertFalse(self.store.allows("333"))
+        self.assertIsNone(self.handle("222", "/stop"))
+        self.assertIn("owner-only", self.last_reply())
+
+    def test_pause_and_resume_flip_the_runtime_flag(self):
+        self.handle("1", "/pause")
+        self.assertTrue(self.cfg.paused)
+        self.assertIn("Paused", self.last_reply())
+        self.handle("1", "/resume")
+        self.assertFalse(self.cfg.paused)
+        self.assertIn("Resumed", self.last_reply())
+
+    def test_cancel_releases_and_pauses(self):
+        action = self.handle("1", "/cancel")
+        self.assertEqual(action, "cancel")
+        self.assertTrue(self.cfg.paused)
+
+    def test_stop_and_reboot_are_actions(self):
+        self.assertEqual(self.handle("1", "/stop"), "stop")
+        self.assertEqual(self.handle("1", "/reboot"), "reboot")
+
+    def test_plain_text_aliases_work(self):
+        self.assertIsNone(self.handle("1", "status"))
+        self.assertIn("MOVIE WATCHER STATUS", self.last_reply())
+
+    def test_link_without_a_hold(self):
+        self.handle("1", "/link")
+        self.assertIn("Nothing is held", self.last_reply())
+
+    def test_unknown_command_mentions_help(self):
+        self.handle("1", "/nonsense")
+        self.assertIn("/help", self.last_reply())
+
+    def test_hold_notice_reaches_the_owner_and_added_users(self):
+        self.store.add("222")
+        self.assertEqual(doom._tg_targets(self.cfg, self.store), ["1", "222"])
+        doom._tg_broadcast(self.bot, self.cfg, self.store, "seats held")
+        self.assertEqual(
+            self.bot.sent,
+            [("1", "seats held"), ("222", "seats held")],
+        )
+
+    def test_reboot_env_drops_stale_config_but_keeps_the_rest(self):
+        env = doom._clean_env(
+            {
+                "PATH": "/bin",
+                "DOOM_ARM": "1",
+                "CINE_PHONE": "x",
+                "TELEGRAM_BOT_TOKEN": "secret",
+                "HOME": "/home/me",
+            }
+        )
+        self.assertEqual(env, {"PATH": "/bin", "HOME": "/home/me"})
+
+    def test_reboot_saves_the_offset_and_execs_with_clean_env(self):
+        with patch("doom.os.execve") as execve, patch("doom.sys.argv", ["doom.py"]):
+            doom._reboot(self.bot)
+        self.assertEqual(self.bot.saved, 1)
+        execve.assert_called_once()
+        argv = execve.call_args.args[1]
+        self.assertTrue(argv[0].endswith("python3") or "python" in argv[0])
+        self.assertTrue(argv[1].endswith("doom.py"))
+        self.assertNotIn("DOOM_ARM", execve.call_args.args[2])
 
 
 class TestEnvLoading(unittest.TestCase):

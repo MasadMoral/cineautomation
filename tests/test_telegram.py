@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
-from cine.telegram import TelegramBot, chunks, is_command, is_ok
+from cine.telegram import TelegramBot, chunks, is_command, is_ok, parse_message
 
 
 def update(text: str, chat_id: int = 12345) -> dict:
@@ -54,6 +56,55 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(
             is_command(update("/released"), "12345", commands), "/released"
         )
+
+
+class TestParseMessage(unittest.TestCase):
+    def test_command_args_and_sender(self):
+        message = parse_message(
+            {
+                "message": {
+                    "text": "/add@my_bot 111 222",
+                    "chat": {"id": 111},
+                    "from": {"id": 999, "username": "someone"},
+                }
+            }
+        )
+        self.assertIsNotNone(message)
+        self.assertEqual(message.command, "/add")
+        self.assertEqual(message.args, ["111", "222"])
+        self.assertEqual(message.chat_id, "111")
+        self.assertEqual(message.user_id, "999")
+        self.assertEqual(message.username, "someone")
+
+    def test_plain_text_has_no_slash(self):
+        message = parse_message({"message": {"text": "  OK  ", "chat": {"id": 1}}})
+        self.assertEqual(message.command, "ok")
+        self.assertEqual(message.args, [])
+
+    def test_non_text_messages_are_ignored(self):
+        self.assertIsNone(parse_message({"message": {"chat": {"id": 1}}}))
+        self.assertIsNone(parse_message({}))
+        self.assertIsNone(parse_message("nope"))
+
+
+class TestOffset(unittest.TestCase):
+    def test_offset_is_loaded_and_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".tg_offset"
+            bot = TelegramBot("123:abc", "1", offset_path=path)
+            bot._offset = 42
+            bot.save_offset()
+            self.assertEqual(path.read_text(), "42")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            again = TelegramBot("123:abc", "1", offset_path=path)
+            self.assertEqual(again._offset, 42)
+
+    def test_missing_or_corrupt_offset_is_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / ".tg_offset"
+            path.write_text("not a number")
+            bot = TelegramBot("123:abc", "1", offset_path=path)
+            self.assertEqual(bot._offset, 0)
 
 
 class TestChunks(unittest.TestCase):

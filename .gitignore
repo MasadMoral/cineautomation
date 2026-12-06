@@ -5,6 +5,10 @@ __pycache__/
 venv/
 .env
 cookies.txt
+tg_users.json
+tg_users.json.tmp
+.tg_offset
+.tg_offset.tmp
 *star-cookies.txt
 *.cookies
 nohup.out
