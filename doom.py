@@ -1065,7 +1065,7 @@ def _help_text(is_owner: bool) -> str:
             "",
             "OWNER COMMANDS",
             "/add <id> [id...] — authorise users",
-            "/remove <id> — revoke a user",
+            "/remove <id> — remove a user",
             "/users — list authorised users",
             "/pause — stop buying, keep the current hold",
             "/resume — resume buying",

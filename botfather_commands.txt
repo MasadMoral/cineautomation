@@ -11,7 +11,7 @@ ping - Liveness check
 version - Build and runtime info
 config - Current .env selection
 add - Owner: authorise a user id
-remove - Owner: revoke a user id
+remove - Owner: remove a user id
 users - Owner: list authorised users
 pause - Owner: stop buying, keep the hold
 resume - Owner: resume buying
